@@ -1,7 +1,8 @@
 // GST return: a taxable period's figures box by box as on MIRA 205, and the
 // Output and Input Tax Statements behind them, in MIRA's own column layout
-// for Excel. Everything comes from the transaction forms; nothing is typed
-// here. (FINANCE_BUILD_BRIEF.md — MIRA compliance)
+// for Excel. Everything comes from the books — Planet's own tax invoices and
+// the suppliers' invoices entered against purchases, and the transaction
+// forms; nothing is typed here. (FINANCE_BUILD_BRIEF.md — MIRA compliance)
 import { useEffect, useState } from "react";
 import { api, apiDownload } from "../api.js";
 import { Btn, card, inputStyle } from "../ui.jsx";
@@ -28,8 +29,9 @@ export default function GstPage({ go }) {
     setD(null); setError(null);
     api(`/ledger/reports/gst?from=${from}&to=${to}`).then(setD).catch((e) => setError(e.message));
   }, [from, to]);
-  // a purchase made through Planet opens the entry its tax invoice posted
-  const open = (r) => (r.type === "PURCHASE" ? go("journals", String(r.entry))
+  // what Planet posted — its own tax invoices, a supplier's invoice on a
+  // purchase — opens the entry it made
+  const open = (r) => (r.entry ? go("journals", String(r.entry))
     : go(ELSEWHERE[r.type] || "banking", ELSEWHERE[r.type] ? String(r.txn) : `txn-${r.txn}`));
   const get = (which) => apiDownload(`/ledger/reports/gst?from=${from}&to=${to}&export=${which}`).catch((e) => setError(e.message));
   // MIRA: the return and the payment are due by the 28th of the month after the period

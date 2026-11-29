@@ -410,6 +410,23 @@ changed ("New Accounting System"), and these follow it:
   books until its run is locked. Paying the run is still the Payment
   requisitions rule: Dr wages payable, Cr bank.
 
+- **Planet's own tax invoices on the GST return** (`gst_return.
+  _planet_sales`). The return's output side read only the hand-entered
+  forms, so the output GST posted from Planet was on no return or
+  statement, only "listed apart". A certified claim's invoice, a
+  project invoice (Receivables) and a trading invoice are now rows of the
+  output tax statement and in boxes 1, 5, 6 and 10, once their entry is in
+  the books. Each is listed **as issued**: the value before GST and the GST
+  printed on the tax invoice — for a claim the amount now due before GST
+  (after retention and advance recovery, as its invoice shows), for an
+  advance invoice the advance. The GST is what the entry put on the GST
+  account; a dollar invoice is at the rate that entry carries. Customer TIN
+  from the site's client details or the trading customer. An invoice that
+  charged no GST is left off and counted in a warning (Planet does not
+  record zero-rated / exempt / out of scope); one not in the books is left
+  off and counted; a trading credit note stays among the other entries on
+  the GST account for the accountant to place (box 8, or against sales).
+
 Not done, and why: the payment entry is dated when Finance records the
 payment, not when the signatory approves the voucher — the bank side has to
 carry the day the money left for the reconciliation to work. Import

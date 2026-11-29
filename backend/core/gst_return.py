@@ -7,11 +7,13 @@ Statement v25.1 and the Output Tax Statement v25.1. The box numbers and
 column headings below are the forms'. If MIRA issues a new version, this is
 the one file to bring up to date.
 
-What goes on the return comes from the transaction forms (core/books.py):
-a sale is an invoice or a deposit whose lines carry a GST treatment; input
-tax is the GST on an expense or bill for which a valid tax invoice is held,
-and on a supplier's tax invoice entered against a purchase made through
-Planet (core/supplier_invoices.py).
+What goes on the return comes from two places. The transaction forms
+(core/books.py): a sale is an invoice or a deposit whose lines carry a GST
+treatment; input tax is the GST on an expense or bill for which a valid tax
+invoice is held. And Planet's own documents, once posting from Planet has
+put them in the books (core/posting.py): the tax invoices Planet issued — a
+certified claim's, a project invoice, a trading invoice — and the suppliers'
+tax invoices entered against purchases (core/supplier_invoices.py).
 A line with no treatment is not a supply and is left off — a loan received,
 the owner's money. Anything else on the GST accounts in the period (a
 journal, the payment to MIRA) is listed apart, so the accountant sees it.
@@ -65,6 +67,94 @@ def _mvr(txn, amount):
     return q2(amount * (txn.fx_rate or 1)) if txn.currency != BASE else amount
 
 
+# posting from Planet: journal source type → the document its entry is keyed by
+_SALES = {"P_CLAIM": "CLAIM", "P_MINV": "MINV", "P_TINV": "TINV"}
+
+
+def _planet_sales(date_from, date_to, co, used):
+    """The tax invoices Planet itself issued in the period, as rows of the
+    output tax statement: (rows, charged no GST, not in the books).
+
+    Each is listed as it was issued — the value and the GST printed on the
+    tax invoice in the customer's hands: for a claim the amount now due
+    before GST (after retention and the advance, as its invoice shows) and
+    for an advance invoice the advance. The GST is what its entry put on
+    the GST account, so the statement and the books agree; a dollar invoice
+    is at the rate that entry was posted at.
+
+    Only an invoice that is in the books is listed. One that charged no GST
+    is left off and counted: Planet does not record whether such a sale is
+    zero-rated, exempt or out of scope, and that is not guessed here. A
+    trading credit note is not a sale — it stays among the other entries on
+    the GST account, for the accountant to place."""
+    from . import commercial, receivables
+    from .models import (JournalEntry, ManualInvoice, ProgressClaim,
+                         TradingInvoice)
+    gst_acc = ledger.account_for("OUTPUT_GST")
+    if gst_acc is None:
+        return [], 0, 0
+    found = {k: {} for k in _SALES.values()}
+    for j in (JournalEntry.objects.filter(
+            kind="AUTO", status="POSTED", reversed_by__isnull=True,
+            source_type__in=list(_SALES), date__gte=date_from,
+            date__lte=date_to).prefetch_related("lines")):
+        kind, _, pk = j.source_ref.partition(":")
+        if kind == _SALES[j.source_type] and pk.isdigit():
+            found[kind][int(pk)] = j
+    docs = []          # (kind, document, value before GST, GST, tin, name, no.)
+    for c in (ProgressClaim.objects.filter(status__in=("CERTIFIED", "PAID"))
+              .exclude(invoice_no="").select_related("project__site")):
+        if c.id not in found["CLAIM"] and not (
+                date_from <= receivables.invoice_date(c) <= date_to):
+            continue
+        site = c.project.site
+        docs.append(("CLAIM", c, None, None, site.client_tin,
+                     site.client_name or site.name, c.invoice_no))
+    for mi in (ManualInvoice.objects.filter(
+            is_void=False, status="APPROVED", superseded_at__isnull=True,
+            invoice_date__gte=date_from, invoice_date__lte=date_to)
+            .select_related("project__site")):
+        site = mi.project.site
+        gst = mi.gst_amount or ZERO
+        docs.append(("MINV", mi, mi.net_amount if mi.net_amount is not None
+                     else mi.amount - gst, gst, site.client_tin,
+                     site.client_name or site.name, mi.invoice_no))
+    for inv in (TradingInvoice.objects.filter(
+            status__in=("ISSUED", "PAID"), invoice_date__gte=date_from,
+            invoice_date__lte=date_to).select_related("customer")):
+        snap = (inv.snapshot or {}).get("customer", {}) or {}
+        cust = inv.customer if inv.customer_id else None
+        gst = inv.gst or ZERO
+        docs.append(("TINV", inv, inv.total - gst, gst,
+                     cust.tin if cust else snap.get("tin", ""),
+                     cust.name if cust else snap.get("name", ""), inv.ref))
+    rows, no_gst, waiting = [], 0, 0
+    for kind, doc, value, gst, tin, name, number in docs:
+        j = found[kind].get(doc.id)
+        if j is None:
+            waiting += 1
+            continue
+        if kind == "CLAIM":
+            w = commercial.claim_valuation(doc)["waterfall"]
+            value = q2(Decimal(str(w["net_due"])))
+            gst = q2(Decimal(str(w["gst"])))
+        posted = sum((ln.credit - ln.debit for ln in j.lines.all()
+                      if ln.account_id == gst_acc.id), ZERO)
+        if not posted or not gst:
+            no_gst += 1
+            continue
+        used.add(j.id)
+        rows.append({
+            "txn": f"{kind.lower()}{doc.id}", "type": kind, "number": j.ref,
+            "entry": j.id, "customer_tin": (tin or "").strip(),
+            "customer": name, "invoice_no": number, "date": j.date,
+            "activity_no": co["activity_no"],
+            # at the rate the entry was posted at: its GST over the invoice's
+            "standard": q2(Decimal(str(value)) * posted / gst),
+            "zero": ZERO, "exempt": ZERO, "oos": ZERO, "gst": posted})
+    return rows, no_gst, waiting
+
+
 def build(date_from, date_to):
     """Everything the GST page shows for a taxable period."""
     from .books import gst_rate
@@ -106,6 +196,35 @@ def build(date_from, date_to):
         for k in ("standard", "zero", "exempt", "oos"):
             tot[k] += row[k]
         tot["output_tax"] += row["gst"]
+    planet, no_gst, not_posted = _planet_sales(date_from, date_to, co, used)
+    for row in planet:
+        out_rows.append(row)
+        tot["standard"] += row["standard"]
+        tot["output_tax"] += row["gst"]
+    # by date; within a day in the order entered (the sort is stable)
+    out_rows.sort(key=lambda r: r["date"])
+    if not_posted:
+        warnings.append(
+            f"{not_posted} tax invoice{'s' if not_posted > 1 else ''} "
+            "issued from Planet in this period "
+            f"{'are' if not_posted > 1 else 'is'} not in the books and "
+            f"{'are' if not_posted > 1 else 'is'} left off the return — see "
+            "Posting from Planet for the rule that is off or what is held "
+            "back.")
+    if no_gst:
+        warnings.append(
+            f"{no_gst} invoice{'s' if no_gst > 1 else ''} issued from "
+            f"Planet charged no GST and {'are' if no_gst > 1 else 'is'} left "
+            "off the return: Planet does not record whether such a sale is "
+            "zero-rated, exempt or out of scope. Enter "
+            f"{'them' if no_gst > 1 else 'it'} on the return by hand.")
+    no_tin = sum(1 for r in planet if not r["customer_tin"])
+    if no_tin:
+        warnings.append(
+            f"{no_tin} sale{'s' if no_tin > 1 else ''} on the output tax "
+            f"statement {'have' if no_tin > 1 else 'has'} no customer TIN. "
+            "For a GST-registered customer, add it to the client's details "
+            "on the site, or to the trading customer.")
     if untreated:
         warnings.append(
             f"{untreated} invoice line{'s have' if untreated > 1 else ' has'}"
