@@ -15,7 +15,7 @@ const CAT_LABEL = Object.fromEntries(CATEGORIES);
 
 const EMPTY = { name: "", category: "LOCAL", contact_person: "", phone: "",
                 email: "", country: "", default_currency: "", credit_days: "",
-                address: "" };
+                address: "", tin: "", reg_no: "" };
 
 export default function SuppliersPage({ me }) {
   const [suppliers, setSuppliers] = useState([]);
@@ -108,6 +108,19 @@ export default function SuppliersPage({ me }) {
                      style={{ ...inputStyle, width: 120 }} maxLength={3} />
             </>
           )}
+          {/* accounts need both on every supplier: the TIN goes on MIRA's
+              input tax statement against each invoice (accounts 2026-11-29) */}
+          <input placeholder="GST TIN"
+                 title="The supplier's GST registration number (TIN), as printed on their tax invoice. Leave blank if they are not GST registered."
+                 value={draft.tin}
+                 onChange={(e) => setDraft({ ...draft, tin: e.target.value })}
+                 style={{ ...inputStyle, width: 130 }} maxLength={40} />
+          <input placeholder="Business reg. no."
+                 title="The supplier's business registration number"
+                 value={draft.reg_no}
+                 onChange={(e) => setDraft({ ...draft,
+                                             reg_no: e.target.value })}
+                 style={{ ...inputStyle, width: 140 }} maxLength={40} />
           <input type="number" min="0" placeholder="Credit days"
                  title="Agreed credit period in days — sets the payment due date on this supplier's credit orders"
                  value={draft.credit_days ?? ""}
@@ -183,6 +196,11 @@ export default function SuppliersPage({ me }) {
                   <div style={{ fontSize: 11, color: "#5a6b78",
                                 fontWeight: 400 }}>
                     {s.credit_days} days credit</div>)}
+                {(s.tin || s.reg_no) && (
+                  <div style={{ fontSize: 11, color: "#5a6b78",
+                                fontWeight: 400 }}>
+                    {[s.tin && `TIN ${s.tin}`, s.reg_no && `Reg. ${s.reg_no}`]
+                      .filter(Boolean).join(" · ")}</div>)}
               </td>
               <td style={td}>
                 {canEdit ? (
@@ -239,6 +257,8 @@ const FIELDS = [
   ["default_currency", "Default currency (e.g. USD)", "text"],
   ["default_incoterm", "Default incoterm (e.g. FOB)", "text"],
   ["credit_days", "Credit period (days)", "number"],
+  ["tin", "GST TIN (as on their tax invoice)", "text"],
+  ["reg_no", "Business registration no.", "text"],
 ];
 
 function SupplierEditor({ supplier, canEdit, seesBank, agentName,

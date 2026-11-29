@@ -60,10 +60,16 @@ RULES = [
      "the client or customer. An advance on a trading order is credited to "
      "advances from clients."),
     ("purchases", "P_PR", "Local purchases",
-     "When a purchase is authorised — the order signed, or the cash "
-     "purchase approved on a voucher: debit the cost and input GST; credit "
-     "the supplier (payable). When it is paid: debit the supplier; credit "
-     "the bank account on the voucher."),
+     "When the supplier's tax invoice is entered under Purchase invoices: "
+     "debit the cost and input GST at the invoice's own figures, on its "
+     "date; credit the supplier (payable). When the supplier is paid: debit "
+     "the supplier; credit the bank account on the voucher — so a payment "
+     "made before the invoice stands as an advance on the supplier's "
+     "account until the invoice arrives. A purchase with no invoice entered "
+     "yet is posted at its order value when it is authorised (the order "
+     "signed, or the cash purchase approved on a voucher), and that entry "
+     "gives way to the invoice — unless it was authorised on or after the "
+     "date below, from which a purchase waits for its invoice."),
     ("payment_requests", "P_PYR", "Payment requisitions",
      "When a requisition is paid: debit its cost; credit the bank account on "
      "the voucher. A salary advance is debited to staff advances, a petty "
@@ -73,9 +79,11 @@ RULES = [
      "When the PM approves petty cash entries: debit each cost; credit "
      "petty cash."),
     ("payroll", "P_STAFF", "Payroll",
-     "When a payroll run is locked: debit wages at gross, by site; credit "
-     "wages payable. Advances recovered come off staff advances and fines go "
-     "to other income, both out of wages payable."),
+     "When a payroll run is locked, one entry dated the last day of the "
+     "month the wages are for: debit wages at gross, by site; credit staff "
+     "advances and loans with what the run recovered, other income with the "
+     "fines, and wages payable with what is left to pay. Nothing is posted "
+     "for a month until its run is locked."),
     ("subcontract", "P_SUB", "Subcontract valuations",
      "When a valuation is authorised: debit subcontract cost and input GST; "
      "credit subcontractors payable. When it is paid: debit the payable; "
@@ -138,10 +146,18 @@ def posting_from():
     return ledger._as_date(_param().get("from")) or ledger.books_start()
 
 
+def invoice_basis_from():
+    """A purchase authorised on or after this date posts its cost only when
+    the supplier's tax invoice is entered (accounts 2026-11-29). None: a
+    purchase with no invoice yet is posted at its order value."""
+    return ledger._as_date(_param().get("invoice_from"))
+
+
 def save_settings(data, actor):
     cur = _param()
     out = {"on": [k for k in cur.get("on", []) if k in RULE_KEYS],
-           "from": cur.get("from") or ""}
+           "from": cur.get("from") or "",
+           "invoice_from": cur.get("invoice_from") or ""}
     if "on" in data:
         want = data.get("on") or []
         bad = [k for k in want if k not in RULE_KEYS]
@@ -156,6 +172,14 @@ def save_settings(data, actor):
             return (f"The books start on {ledger.books_start():%d %b %Y} — "
                     "nothing earlier can be posted.")
         out["from"] = d.isoformat() if d else ""
+    if "invoice_from" in data:
+        d = ledger._as_date(data.get("invoice_from"))
+        if data.get("invoice_from") and d is None:
+            return "The date purchases wait for their invoice from is not a date."
+        if d and d < ledger.books_start():
+            return (f"The books start on {ledger.books_start():%d %b %Y} — "
+                    "give that date or a later one.")
+        out["invoice_from"] = d.isoformat() if d else ""
     CompanyParameter.objects.update_or_create(
         key=PARAM, defaults={"value": out, "description":
                              "Which of Planet's events post to the books"})
@@ -618,10 +642,62 @@ def _cost_rows(source, states, start, **extra):
             .order_by("posted_on", "id"))
 
 
+def _split(amount, parts):
+    """`amount` across `parts` ([(key, weight)]) in proportion, to the
+    laari, the last taking what rounding leaves."""
+    whole = sum((w for _k, w in parts), ZERO)
+    out, left = [], q2(amount)
+    for i, (k, w) in enumerate(parts):
+        share = left if i == len(parts) - 1 else q2(amount * w / whole)
+        out.append((k, share))
+        left -= share
+    return out
+
+
 def _purchases(ctx, hold):
+    from .models import SupplierInvoice
     ap = ctx.account("AP_TRADE")
+    wait_from = invoice_basis_from()
+    invoices = defaultdict(list)
+    for inv in (SupplierInvoice.objects.filter(is_void=False)
+                .select_related("document").order_by("id")):
+        invoices[inv.document_line_id].append(inv)
+    rows_all = list(_cost_rows(["PR"], ["INCURRED", "PAID"], ctx.start))
+    # what each vendor row was ordered at: its cost by head and site, and
+    # where its GST went
+    cost, gst_at = defaultdict(OrderedDict), {}
+    for r in rows_all:
+        if r.state != "INCURRED" or not r.document_line_id:
+            continue
+        if r.is_stock_pool:
+            gst_at.setdefault(r.document_line_id, (r.cost_head, r.site))
+        else:
+            k = (r.cost_head_id, r.site_id)
+            was = cost[r.document_line_id].get(k)
+            cost[r.document_line_id][k] = (
+                r.cost_head, r.site, (was[2] if was else ZERO) + r.amount)
+
+    def ordered(line_id):
+        return sum((v[2] for v in cost[line_id].values()), ZERO)
+
+    def uninvoiced(line_id, on):
+        """The share of a row still posted at its order value."""
+        share = Decimal("1")
+        invs = invoices.get(line_id)
+        if invs:
+            net = ordered(line_id)
+            if any(i.final for i in invs) or net <= 0:
+                return ZERO
+            left = net - sum((i.net for i in invs), ZERO)
+            if left <= 0:
+                return ZERO
+            share = left / net
+        if wait_from and on >= wait_from:
+            return ZERO                   # waits for its invoice
+        return share
+
     groups = OrderedDict()
-    for r in _cost_rows(["PR"], ["INCURRED", "PAID"], ctx.start):
+    for r in rows_all:
         groups.setdefault((r.state, r.document_id, r.posted_on), []).append(r)
     for (state, doc_id, on), rows in groups.items():
         doc = rows[0].document
@@ -634,13 +710,22 @@ def _purchases(ctx, hold):
             for r in rows:
                 vendor = (r.document_line.vendor if r.document_line_id
                           else "") or ""
-                amt = ctx.mvr(r.amount, r.currency)
+                ccy = (r.currency or BASE).upper()
+                fcur = ccy if ccy != BASE else ""
                 if state == "INCURRED":
+                    share = (uninvoiced(r.document_line_id, on)
+                             if r.document_line_id else Decimal("1"))
+                    if not share:
+                        continue
+                    native = r.amount if share == 1 else q2(r.amount * share)
+                    amt = ctx.mvr(native, ccy)
                     e.add(ctx.head(r.cost_head), amt, site=r.site,
                           cost_head=r.cost_head, party=vendor)
-                    e.add(ap, -amt, party=vendor)
+                    e.add(ap, -amt, party=vendor,
+                          fc=-q2(native) if fcur else None, fc_currency=fcur)
                 else:
-                    e.add(ap, amt, party=vendor)
+                    e.add(ap, ctx.mvr(r.amount, ccy), party=vendor,
+                          fc=q2(r.amount) if fcur else None, fc_currency=fcur)
             if state == "PAID":
                 paid = e.out_of_balance()
                 if paid:
@@ -656,6 +741,41 @@ def _purchases(ctx, hold):
                 yield e
         except Hold as h:
             hold(what, str(h), key)
+    # the supplier's own invoice: the cost and the input tax at its figures,
+    # on its date
+    for line_id, invs in invoices.items():
+        for inv in invs:
+            what = (f"Tax invoice {inv.invoice_no} · {inv.vendor} · "
+                    f"{inv.document.ref}")
+            key = f"PINV:{inv.id}"
+            try:
+                if ordered(line_id) <= 0:
+                    raise Hold("its purchase put no cost in Planet's cost "
+                               "ledger from the date the books post from")
+                ccy = (inv.currency or BASE).upper()
+                e = Entry(key, inv.invoice_date, what, inv.document.ref,
+                          inv.document_id)
+                # no valid tax invoice, no input tax: the GST is part of
+                # what the goods cost (MIRA)
+                claim = inv.gst if inv.tax_invoice_held else ZERO
+                for (head, site), amt in _split(
+                        inv.net + inv.gst - claim,
+                        [((v[0], v[1]), v[2])
+                         for v in cost[line_id].values() if v[2] > 0]):
+                    e.add(ctx.head(head), ctx.mvr(amt, ccy), site=site,
+                          cost_head=head, party=inv.vendor)
+                if claim:
+                    head, site = gst_at.get(line_id, (None, None))
+                    e.add(ctx.head(head) if head else ctx.account("INPUT_GST"),
+                          ctx.mvr(claim, ccy), site=site, cost_head=head,
+                          party=inv.vendor)
+                e.add(ap, -e.out_of_balance(), party=inv.vendor,
+                      fc=-q2(inv.total) if ccy != BASE else None,
+                      fc_currency=ccy if ccy != BASE else "")
+                if e.lines():
+                    yield e
+            except Hold as h:
+                hold(what, str(h), key)
 
 
 def _pyr_debit(ctx, pr, doc):
@@ -745,53 +865,55 @@ def _petty_cash(ctx, hold):
 
 
 def _payroll(ctx, hold):
+    import calendar
+
     from .models import Payable, PayrollRun
     payable = ctx.account("SALARIES_PAYABLE")
-    groups = OrderedDict()
-    for r in _cost_rows(["STAFF"], ["INCURRED"], ctx.start):
-        groups.setdefault((r.staff_year, r.staff_month, r.posted_on,
-                           r.currency), []).append(r)
-    for (y, mth, on, cur), rows in groups.items():
-        what = f"Wages for {mth:02d}/{y}" if y and mth else "Wages"
-        key = f"STAFF:{y}-{mth}:{on}:{cur}"
+    # One entry a run, when it is locked, dated the last day of the month
+    # the wages are for — October's wages are owed on 31 October whatever
+    # day in November the run was locked (accounts 2026-11-29). A run locked
+    # before its month is out (a settlement) is dated the day it was locked.
+    # The timesheet estimate Planet keeps until then is not posted: the
+    # books take a month's wages from its run.
+    labour = defaultdict(list)
+    for r in _cost_rows(["STAFF"], ["INCURRED"], date(2000, 1, 1),
+                        payroll_run__isnull=False):
+        labour[r.payroll_run_id].append(r)
+    for run in (PayrollRun.objects.filter(status="LOCKED",
+                                          locked_at__isnull=False)
+                .order_by("year", "month", "id")):
+        what, key = f"Payroll {run.ref}", f"RUN:{run.id}"
         try:
-            e = Entry(key, on,
-                      f"{what} ({cur}), by site", f"WAGES {y}-{mth:02d}"
-                      if y and mth else "WAGES")
-            fcur = cur if cur != BASE else ""
-            for r in rows:
-                amt = ctx.mvr(r.amount, cur)
-                e.add(ctx.head(r.cost_head), amt, site=r.site,
-                      cost_head=r.cost_head)
-                e.add(payable, -amt, fc=-q2(r.amount) if fcur else None,
-                      fc_currency=fcur)
-            if e.lines():
-                yield e
-        except Hold as h:
-            hold(what, str(h), key)
-    # what the run took back from the men: advances and loans, and fines
-    for run in PayrollRun.objects.filter(status="LOCKED",
-                                         locked_at__isnull=False):
-        what, key = f"Deductions on payroll {run.ref}", f"RUND:{run.id}"
-        try:
-            on = timezone.localtime(run.locked_at).date()
+            locked = timezone.localtime(run.locked_at).date()
+            on = min(locked, date(run.year, run.month, calendar.monthrange(
+                run.year, run.month)[1]))
             if on < ctx.start:
                 continue
             cur = (run.currency or BASE).upper()
+            fcur = cur if cur != BASE else ""
+            e = Entry(key, on,
+                      f"{what} — wages for {date(run.year, run.month, 1):%B %Y}"
+                      + (f" ({cur})" if fcur else ""), run.ref, run.id)
+            native = ZERO
+            for r in labour.get(run.id, []):
+                e.add(ctx.head(r.cost_head), ctx.mvr(r.amount, cur),
+                      site=r.site, cost_head=r.cost_head)
+                native += r.amount
+            if e.out_of_balance() <= 0:
+                continue
             adv = fines = ZERO
             for ln in run.lines.all():
                 if ln.excluded:
                     continue
                 adv += Decimal(ln.advance or 0) + Decimal(ln.loan or 0)
                 fines += Decimal(ln.penalty or 0)
-            if not adv and not fines:
-                continue
-            e = Entry(key, on, what, run.ref, run.id)
-            e.add(payable, ctx.mvr(adv + fines, cur))
-            e.add(ctx.account("STAFF_ADVANCES"), -ctx.mvr(adv, cur))
+            e.add(ctx.account("STAFF_ADVANCES"), -ctx.mvr(adv, cur),
+                  description="Advances and loans recovered from wages")
             e.add(ctx.account("OTHER_INCOME"), -ctx.mvr(fines, cur),
                   description="Fines deducted from wages")
-            _square(e, ctx)
+            e.add(payable, -e.out_of_balance(),
+                  fc=-q2(native - adv - fines) if fcur else None,
+                  fc_currency=fcur)
             yield e
         except Hold as h:
             hold(what, str(h), key)
@@ -1152,6 +1274,7 @@ def status():
                    "entries": have.get(src, 0)}
                   for k, src, name, what in RULES],
         "from": posting_from(),
+        "invoice_from": invoice_basis_from(),
         "books_start": ledger.books_start(),
         "usd_rate": fx.usd_rate(),
     }

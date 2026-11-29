@@ -30,7 +30,8 @@ class SupplierSerializer(serializers.ModelSerializer):
     class Meta:
         model = Supplier
         fields = ["id", "name", "category", "country", "default_currency",
-                  "default_incoterm", "credit_days", "contact_person", "phone",
+                  "default_incoterm", "credit_days", "tin", "reg_no",
+                  "contact_person", "phone",
                   "email", "address", "bank_details", "notes", "is_active",
                   "is_clearing_agent", "is_trading"]
         # only the swap action moves the clearing-agent flag — the company

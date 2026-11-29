@@ -9,7 +9,9 @@ the one file to bring up to date.
 
 What goes on the return comes from the transaction forms (core/books.py):
 a sale is an invoice or a deposit whose lines carry a GST treatment; input
-tax is the GST on an expense or bill for which a valid tax invoice is held.
+tax is the GST on an expense or bill for which a valid tax invoice is held,
+and on a supplier's tax invoice entered against a purchase made through
+Planet (core/supplier_invoices.py).
 A line with no treatment is not a supply and is left off — a loan received,
 the owner's money. Anything else on the GST accounts in the period (a
 journal, the payment to MIRA) is listed apart, so the accountant sees it.
@@ -152,6 +154,61 @@ def build(date_from, date_to):
             "stale": stale})
         tot["input_tax"] += gst
         tot["input_net"] += net
+    # The suppliers' tax invoices accounts enter against Planet's purchases
+    # (core/supplier_invoices.py) — the bulk of the company's input tax. At
+    # the figures their entry carries, so the statement and the books agree;
+    # one not yet in the books is left off and said.
+    from .models import JournalEntry, SupplierInvoice
+    pinv = list(SupplierInvoice.objects.filter(
+        is_void=False, tax_invoice_held=True, gst__gt=0,
+        invoice_date__gte=date_from, invoice_date__lte=date_to)
+        .select_related("supplier", "document").order_by("invoice_date", "id"))
+    posted = {j.source_ref: j for j in JournalEntry.objects.filter(
+        kind="AUTO", status="POSTED", source_type="P_PR",
+        reversed_by__isnull=True,
+        source_ref__in=[f"PINV:{i.id}" for i in pinv])
+        .prefetch_related("lines")}
+    gst_acc = ledger.account_for("INPUT_GST")
+    waiting = 0
+    for inv in pinv:
+        j = posted.get(f"PINV:{inv.id}")
+        if j is None:
+            waiting += 1
+            continue
+        gst = sum((ln.debit for ln in j.lines.all()
+                   if gst_acc and ln.account_id == gst_acc.id), ZERO)
+        net = sum((ln.debit for ln in j.lines.all()), ZERO) - gst
+        if not gst:
+            continue
+        used.add(j.id)
+        by_rate = {r: ZERO for r in INPUT_RATES}
+        pct = inv.gst * 100 / inv.net
+        r = next((x for x in INPUT_RATES if abs(pct - x) <= Decimal("0.5")),
+                 None)
+        if r is not None:
+            by_rate[r] = gst
+        stale = (date_to - inv.invoice_date).days > 366 + 31
+        old += stale
+        tin = inv.supplier.tin if inv.supplier_id else ""
+        in_rows.append({
+            "txn": f"p{inv.id}", "type": "PURCHASE",
+            "number": inv.document.ref, "entry": j.id,
+            "supplier_tin": tin, "supplier": inv.vendor.strip(),
+            "invoice_no": inv.invoice_no, "date": inv.invoice_date,
+            "net": net, "gst": {str(k): v for k, v in by_rate.items()},
+            "gst_other": ZERO if r is not None else gst, "gst_total": gst,
+            "activity_no": co["activity_no"], "kind": "Revenue",
+            "missing_tin": not tin, "missing_no": False, "stale": stale})
+        tot["input_tax"] += gst
+        tot["input_net"] += net
+    in_rows.sort(key=lambda r: (r["date"], str(r["txn"])))
+    if waiting:
+        warnings.append(
+            f"{waiting} purchase invoice{'s' if waiting > 1 else ''} dated "
+            "in this period "
+            f"{'are' if waiting > 1 else 'is'} not in the books yet and "
+            f"{'are' if waiting > 1 else 'is'} left off — see Posting from "
+            "Planet for what is held back.")
     missing = sum(1 for r in in_rows if r["missing_tin"] or r["missing_no"])
     if missing:
         warnings.append(

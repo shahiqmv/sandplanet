@@ -361,6 +361,63 @@ the split between 1510 and 1520 is not); trading cost of sales at despatch
 is not posted; a subcontract advance recovered on a valuation is not moved
 off supplier advances; import GST is in landed cost, not input tax.
 
+## What accounts asked for once the rules were live (2026-11-29)
+
+All twelve rules were switched on in production during November (posting
+from 1 January 2026). The accounts department then wrote what they needed
+changed ("New Accounting System"), and these follow it:
+
+- **Supplier TIN and registration number** on the supplier record
+  (`Supplier.tin`, `Supplier.reg_no`). Purchasing enters them with the
+  supplier; Finance can set those two fields from the Finance app
+  (`POST ledger/suppliers/<id>/tax-details`), since they hold the invoice.
+- **Purchase invoices** (`core/supplier_invoices.py`, `SupplierInvoice`,
+  Purchases → Purchase invoices). A "purchase" is one vendor row of a PR as
+  the cost ledger holds it. Accounts enter the supplier's tax invoice
+  against it — number, date, amount, GST, whether a valid tax invoice is
+  held, whether more invoices are to come, a scan. The Local purchases rule
+  then posts the cost and input GST **from the invoice**, on its date
+  (`PINV:<id>`): Dr cost (the order's head and site), Dr input GST, Cr the
+  supplier. GST with no valid tax invoice goes into the cost. An invoice is
+  never edited — void and re-enter; the entry is reversed.
+  - A purchase with **no invoice yet** keeps the entry it had: its order
+    value at authorisation (`PRI:<pr>:<date>`), which gives way to the
+    invoice. With part deliveries the uninvoiced share stays at the order.
+  - **"Purchases wait for their tax invoice from"** (Setup → Posting from
+    Planet, `books_posting.invoice_from`): a purchase authorised on or after
+    that date posts nothing until its invoice is entered — only its payment
+    shows, a debit on the supplier's account (an advance). This is the
+    accountants' own sequence; it is a date so the history already posted is
+    not pulled out of the books the day it is set.
+  - Payments are unchanged: Dr the supplier, Cr the bank on the voucher,
+    when the payment is recorded.
+  - The invoices are on the **GST input tax statement** with the supplier's
+    TIN, at the figures their entries carry.
+- **Supplier ledger** (`core/supplier_ledger.py`, Purchases → Supplier
+  ledger): every supplier's balance at a date — outstanding or advance —
+  and each supplier's account with a running balance, read from the entries
+  on the payables accounts and advances to suppliers by party, so it agrees
+  with them. Dollar entries show dollars beside rufiyaa. An entry reversed
+  on its own date is left out with its reversal. Excel for both.
+- **Dollars beside rufiyaa** on the account ledger of any account held in
+  dollars or carrying dollar entries; payables lines for a dollar purchase
+  now carry the dollar amount.
+- **Payroll at month end**: one entry a locked run (`RUN:<id>`), dated the
+  last day of the month the wages are for (the lock day, if the run was
+  locked before its month was out): Dr wages at gross by site; Cr staff
+  advances and loans, Cr other income (fines), Cr wages payable (net). The
+  timesheet estimate is no longer posted — a month has no wages in the
+  books until its run is locked. Paying the run is still the Payment
+  requisitions rule: Dr wages payable, Cr bank.
+
+Not done, and why: the payment entry is dated when Finance records the
+payment, not when the signatory approves the voucher — the bank side has to
+carry the day the money left for the reconciliation to work. Import
+suppliers still post Dr goods in transit / Cr bank with no payable, so they
+have no account on the supplier ledger. Rent, utilities and subcontract
+valuations keep their own bill numbers and are not on the input tax
+statement yet.
+
 ## Rent the company pays (built 2026-10-02, `core/rent.py`)
 
 Owner: "set all rentals and post dues automatically so that accounts can

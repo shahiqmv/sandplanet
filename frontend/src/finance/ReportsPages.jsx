@@ -125,25 +125,36 @@ export function LedgerPage({ accountId, go, settings }) {
           </div>
           <div style={{ ...card, padding: 0, overflowX: "auto" }}>
             <table className="f-table">
-              <thead><tr><th>Date</th><th>Entry</th><th>Description</th><th>Party</th><th>Site</th>
+              <thead>
+                {/* a dollar account: the dollars beside the rufiyaa they stand at (accounts 2026-11-29) */}
+                {led.fc && <tr><th colSpan={5} /><th colSpan={3} style={{ textAlign: "center" }}>{led.fc}</th>
+                  <th colSpan={3} style={{ textAlign: "center" }}>MVR</th></tr>}
+                <tr><th>Date</th><th>Entry</th><th>Description</th><th>Party</th><th>Site</th>
+                {led.fc && <><th style={{ textAlign: "right" }}>Debit</th><th style={{ textAlign: "right" }}>Credit</th>
+                  <th style={{ textAlign: "right" }}>Balance</th></>}
                 <th style={{ textAlign: "right" }}>Debit</th><th style={{ textAlign: "right" }}>Credit</th>
                 <th style={{ textAlign: "right" }}>Balance</th></tr></thead>
               <tbody>
                 <tr className="f-group"><td colSpan={7}>Brought forward at {fmtDate(led.date_from)}</td>
+                  {led.fc && <><td className="f-num">{money(led.fc_opening)}</td><td /><td /></>}
                   <td className="f-num">{money(led.opening)}</td></tr>
                 {led.rows.map((r, i) => (
                   <tr key={i} className="f-click" onClick={() => go("journals", r.entry)}>
                     <td style={{ whiteSpace: "nowrap" }}>{fmtDate(r.date)}</td>
                     <td style={{ fontFamily: "var(--font-mono)", whiteSpace: "nowrap" }}>{r.ref}</td>
                     <td>{r.description || r.memo}
-                      {r.currency !== "MVR" && <span style={{ color: "var(--muted)" }}> · {r.currency} {money(r.amount_fc)}</span>}</td>
+                      {!led.fc && r.currency !== "MVR" && <span style={{ color: "var(--muted)" }}> · {r.currency} {money(r.amount_fc)}</span>}</td>
                     <td>{r.party}</td><td>{r.site}</td>
+                    {led.fc && <><td className="f-num">{amt(r.fc_debit)}</td><td className="f-num">{amt(r.fc_credit)}</td>
+                      <td className="f-num">{money(r.fc_balance)}</td></>}
                     <td className="f-num">{amt(r.debit)}</td><td className="f-num">{amt(r.credit)}</td>
                     <td className="f-num">{money(r.balance)}</td>
                   </tr>
                 ))}
-                {led.rows.length === 0 && <tr><td colSpan={8} style={{ color: "var(--muted)" }}>No entries in this period.</td></tr>}
+                {led.rows.length === 0 && <tr><td colSpan={led.fc ? 11 : 8} style={{ color: "var(--muted)" }}>No entries in this period.</td></tr>}
                 <tr className="f-total"><td colSpan={5}>Carried forward at {fmtDate(led.date_to)}</td>
+                  {led.fc && <><td className="f-num">{money(led.fc_debit)}</td><td className="f-num">{money(led.fc_credit)}</td>
+                    <td className="f-num">{money(led.fc_closing)}</td></>}
                   <td className="f-num">{money(led.debit)}</td><td className="f-num">{money(led.credit)}</td>
                   <td className="f-num">{money(led.closing)}</td></tr>
               </tbody>

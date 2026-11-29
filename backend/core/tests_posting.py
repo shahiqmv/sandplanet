@@ -209,12 +209,21 @@ class PaymentTests(PostingBase):
         self.assertEqual(e.lines.get(account__code="5160").site, self.site)
 
     def test_petty_cash_and_wages(self):
+        from datetime import datetime, timezone as tz
+
+        from .models import PayrollRun
         self.cost("SITE_OVERHEADS", "450", source="PETTY_CASH")
         self.cost("TRANSPORT", "150", source="PETTY_CASH")
-        self.cost("LABOUR", "90000", source="STAFF", staff_year=2026,
-                  staff_month=7)
-        self.cost("LABOUR", "1000", source="STAFF", staff_year=2026,
-                  staff_month=7, currency="USD")
+        # wages reach the books from a locked run (tests_supplier_invoices
+        # has the detail)
+        for cur, amount in (("MVR", "90000"), ("USD", "1000")):
+            run = PayrollRun.objects.create(
+                ref=f"PAY-VKR-2026-07-{cur}", site=self.site, currency=cur,
+                year=2026, month=7, working_days=26, status="LOCKED",
+                created_by=self.finance,
+                locked_at=datetime(2026, 8, 5, 9, 0, tzinfo=tz.utc))
+            self.cost("LABOUR", amount, source="STAFF", staff_year=2026,
+                      staff_month=7, currency=cur, payroll_run=run)
         out = self.post("petty_cash", "payroll")
         self.assertEqual((out["petty_cash"]["post"], out["payroll"]["post"]),
                          (1, 2))

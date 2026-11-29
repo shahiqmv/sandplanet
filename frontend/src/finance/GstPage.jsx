@@ -28,7 +28,9 @@ export default function GstPage({ go }) {
     setD(null); setError(null);
     api(`/ledger/reports/gst?from=${from}&to=${to}`).then(setD).catch((e) => setError(e.message));
   }, [from, to]);
-  const open = (r) => go(ELSEWHERE[r.type] || "banking", ELSEWHERE[r.type] ? String(r.txn) : `txn-${r.txn}`);
+  // a purchase made through Planet opens the entry its tax invoice posted
+  const open = (r) => (r.type === "PURCHASE" ? go("journals", String(r.entry))
+    : go(ELSEWHERE[r.type] || "banking", ELSEWHERE[r.type] ? String(r.txn) : `txn-${r.txn}`));
   const get = (which) => apiDownload(`/ledger/reports/gst?from=${from}&to=${to}&export=${which}`).catch((e) => setError(e.message));
   // MIRA: the return and the payment are due by the 28th of the month after the period
   const due = to ? (() => { const e = new Date(`${to}T00:00`); return iso(new Date(e.getFullYear(), e.getMonth() + 1, 28)); })() : null;

@@ -68,10 +68,14 @@ export default function PostingPage() {
   const [accounts, setAccounts] = useState([]);
   const [result, setResult] = useState(null);       // {report, saved}
   const [from, setFrom] = useState("");
+  const [invFrom, setInvFrom] = useState("");
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
   // every reply carries the whole state; keep what an older reply lacked
-  const take = useCallback((x) => { setD((cur) => ({ ...(cur || {}), ...x })); setFrom(x.from || ""); }, []);
+  const take = useCallback((x) => {
+    setD((cur) => ({ ...(cur || {}), ...x })); setFrom(x.from || "");
+    if ("invoice_from" in x) setInvFrom(x.invoice_from || "");
+  }, []);
   useEffect(() => {
     api("/ledger/posting").then(take).catch((e) => setError(e.message));
     api("/ledger/accounts").then((x) => setAccounts(tree(x.accounts).filter((a) => !a.is_group && a.is_active))).catch(() => {});
@@ -105,6 +109,10 @@ export default function PostingPage() {
     call("out", async () => take(await api("/ledger/posting/take-out", { method: "POST", body: { rule: rule.key } })));
   };
   const saveFrom = () => call("from", async () => take(await api("/ledger/posting", { method: "POST", body: { from } })));
+  const saveInvFrom = () => {
+    if (invFrom && !window.confirm(`From ${fmtDate(invFrom)} a purchase will post its cost only when the supplier's tax invoice is entered. Purchases authorised on or after that date with no invoice yet come out of the books until theirs is entered. Go on?`)) return;
+    call("from", async () => take(await api("/ledger/posting", { method: "POST", body: { invoice_from: invFrom } })));
+  };
   const mapHead = (h, account) => call("head", async () => {
     const x = await api(`/ledger/posting/heads/${h.id}`, { method: "PATCH", body: { account: account || null } });
     setD((cur) => ({ ...cur, heads: x.heads }));
@@ -158,6 +166,18 @@ export default function PostingPage() {
         <span style={{ fontSize: 12.5, color: "var(--muted)", maxWidth: 620 }}>
           Anything earlier is left to the opening balances and to hand entry. Dollar invoices and receipts are taken at the
           company rate, MVR {d.usd_rate} to the dollar — the same rate Planet's own reports use.</span>
+      </div>
+
+      <div style={{ ...card, marginTop: 14, display: "flex", flexWrap: "wrap", gap: "10px 18px", alignItems: "flex-end" }}>
+        <label style={{ display: "flex", flexDirection: "column", gap: 4, fontSize: 13 }}>
+          <span style={{ fontWeight: 600 }}>Purchases wait for their tax invoice from</span>
+          <input type="date" style={{ ...inputStyle, width: 170 }} value={invFrom} disabled={!d.can_edit} min={d.books_start}
+                 onChange={(e) => setInvFrom(e.target.value)} /></label>
+        {d.can_edit && invFrom !== (d.invoice_from || "") && <Btn disabled={!!busy} onClick={saveInvFrom}>Save</Btn>}
+        <span style={{ fontSize: 12.5, color: "var(--muted)", maxWidth: 620 }}>
+          {d.invoice_from
+            ? <>A local purchase authorised on or after {fmtDate(d.invoice_from)} is in the books only once its supplier's tax invoice is entered under Purchases → Purchase invoices; until then only its payment shows, as an advance to the supplier. Earlier purchases stay at their order value until their invoice is entered.</>
+            : <>No date set: a local purchase with no tax invoice entered yet is posted at its order value when it is authorised, and that entry gives way to the invoice when it is entered. Set a date to have purchases from then on wait for the invoice instead.</>}</span>
       </div>
 
       <h3 style={{ margin: "20px 0 6px" }}>Where each cost head lands</h3>

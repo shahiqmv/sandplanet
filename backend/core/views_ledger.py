@@ -354,11 +354,32 @@ def account_ledger(request, pk):
     led = ledger.account_ledger(a, ledger._as_date(request.GET.get("from")),
                                 ledger._as_date(request.GET.get("to")))
     if request.GET.get("export") == "xlsx":
+        fc = led["fc"]
+        head = ["Date", "Entry", "Memo", "Description", "Party", "Site"]
+        if fc:
+            # an account with dollar entries: the dollars beside the rufiyaa
+            # they stand at (accounts 2026-11-29)
+            return _xlsx(
+                f"{a.code} {a.name}",
+                f"{led['date_from']:%d %b %Y} to {led['date_to']:%d %b %Y}"
+                f" · {fc} and MVR",
+                head + [f"Debit {fc}", f"Credit {fc}", f"Balance {fc}",
+                        "Rate", "Debit MVR", "Credit MVR", "Balance MVR"],
+                [["", "", "Brought forward", "", "", "", "", "",
+                  led["fc_opening"], "", "", "", led["opening"]]]
+                + [[r["date"], r["ref"], r["memo"], r["description"],
+                    r["party"], r["site"], r["fc_debit"], r["fc_credit"],
+                    r["fc_balance"], r["fx_rate"], r["debit"] or None,
+                    r["credit"] or None, r["balance"]] for r in led["rows"]],
+                ["", "", "Total", "", "", "", led["fc_debit"],
+                 led["fc_credit"], led["fc_closing"], "", led["debit"],
+                 led["credit"], led["closing"]],
+                [12, 10, 40, 34, 24, 8, 14, 14, 15, 9, 15, 15, 16],
+                f"ledger-{a.code}-{led['date_to']}")
         return _xlsx(
             f"{a.code} {a.name}",
             f"{led['date_from']:%d %b %Y} to {led['date_to']:%d %b %Y} · MVR",
-            ["Date", "Entry", "Memo", "Description", "Party", "Site",
-             "Debit", "Credit", "Balance"],
+            head + ["Debit", "Credit", "Balance"],
             [["", "", "Brought forward", "", "", "", "", "", led["opening"]]]
             + [[r["date"], r["ref"], r["memo"], r["description"], r["party"],
                 r["site"], r["debit"] or None, r["credit"] or None,
@@ -368,6 +389,140 @@ def account_ledger(request, pk):
             [12, 10, 40, 34, 24, 8, 15, 15, 16],
             f"ledger-{a.code}-{led['date_to']}")
     return Response(led)
+
+
+# ---- purchase invoices and the supplier ledger ------------------------------
+
+@api_view(["GET", "POST"])
+@parser_classes([JSONParser, MultiPartParser, FormParser])
+def purchase_invoices(request):
+    """GET: Planet's purchases with the tax invoices entered against them
+    (state=awaiting|part|invoiced, q, limit, offset). POST: enter one."""
+    from . import supplier_invoices as si
+    if (bad := _read(request)):
+        return bad
+    if request.method == "POST":
+        if (bad := _write(request)):
+            return bad
+        inv, msg = si.enter(request.data, request.user,
+                            request.FILES.get("attachment"))
+        if msg:
+            return Response({"detail": msg}, status=400)
+        return Response({"id": inv.id, "note": si.post_now(request.user)},
+                        status=201)
+    return Response({**si.purchases(request.GET),
+                     "can_edit": request.user.role in ledger.WRITE_ROLES})
+
+
+@api_view(["POST"])
+def purchase_invoice_void(request, pk):
+    from . import supplier_invoices as si
+    from .models import SupplierInvoice
+    if (bad := _write(request)):
+        return bad
+    inv = SupplierInvoice.objects.filter(pk=pk).first()
+    if inv is None:
+        return Response({"detail": "Not found."}, status=404)
+    msg = si.void(inv, request.user, request.data.get("reason"))
+    if msg:
+        return Response({"detail": msg}, status=400)
+    return Response({"ok": True, "note": si.post_now(request.user)})
+
+
+@api_view(["GET"])
+def supplier_balances(request):
+    """Every supplier's balance in the books at a date: owed, or paid in
+    advance of the invoice."""
+    from . import supplier_ledger as sl
+    if (bad := _read(request)):
+        return bad
+    data = sl.balances(ledger._as_date(request.GET.get("as_of")),
+                       request.GET.get("q") or "")
+    if request.GET.get("export") == "xlsx":
+        t = data["totals"]
+
+        def side(r, usd=False):
+            b = r["usd_balance"] if usd else r["balance"]
+            return [b if b > 0 else None, -b if b < 0 else None]
+        return _xlsx(
+            "Suppliers — outstanding and advances",
+            f"As at {data['as_of']:%d %b %Y}",
+            ["Supplier", "TIN", "Registration no.", "Purchases MVR",
+             "Payments MVR", "Outstanding MVR", "Advance MVR",
+             "Outstanding USD", "Advance USD"],
+            [[r["party"], r["tin"], r["reg_no"], r["credit"], r["debit"]]
+             + side(r) + (side(r, True) if r["has_usd"] else [None, None])
+             for r in data["rows"]],
+            ["Total", "", "", t["credit"], t["debit"], t["owed"],
+             t["advance"], t["usd_owed"] or None, t["usd_advance"] or None],
+            [40, 16, 18, 16, 16, 16, 16, 16, 16],
+            f"suppliers-{data['as_of']}")
+    return Response(data)
+
+
+@api_view(["POST"])
+def supplier_tax_details(request, pk):
+    """Accounts hold the supplier's tax invoice, so they can put its TIN and
+    registration number on the supplier's record — those two fields only;
+    the rest of the record is Purchasing's."""
+    from .audit import audit
+    from .models import Supplier
+    if (bad := _write(request)):
+        return bad
+    s = Supplier.objects.filter(pk=pk).first()
+    if s is None:
+        return Response({"detail": "Not found."}, status=404)
+    was = {"tin": s.tin, "reg_no": s.reg_no}
+    for k in ("tin", "reg_no"):
+        if k in request.data:
+            setattr(s, k, " ".join(str(request.data.get(k) or "").split())[:40])
+    now = {"tin": s.tin, "reg_no": s.reg_no}
+    if now != was:
+        s.save(update_fields=["tin", "reg_no", "updated_at"])
+        audit("supplier", s.id, "SUPPLIER_TAX_DETAILS_SET",
+              actor=request.user, detail={"name": s.name, "from": was,
+                                          "to": now})
+    return Response({"id": s.id, **now})
+
+
+@api_view(["GET"])
+def supplier_statement(request):
+    """One supplier's ledger: ?party=<name>&from=&to=."""
+    from . import supplier_ledger as sl
+    if (bad := _read(request)):
+        return bad
+    party = request.GET.get("party")
+    if party is None:
+        return Response({"detail": "Say which supplier."}, status=400)
+    st = sl.statement(party, ledger._as_date(request.GET.get("from")),
+                      ledger._as_date(request.GET.get("to")))
+    if request.GET.get("export") == "xlsx":
+        usd = st["has_usd"]
+        head = ["Date", "Entry", "Particulars", "Account"]
+        rows = [["", "", "Brought forward", ""]
+                + ([None, None, st["usd_opening"]] if usd else [])
+                + [None, None, st["opening"]]]
+        for r in st["rows"]:
+            rows.append([r["date"], r["ref"], r["memo"], r["account"]]
+                        + ([r["usd_debit"], r["usd_credit"],
+                            r["usd_balance"]] if usd else [])
+                        + [r["debit"] or None, r["credit"] or None,
+                           r["balance"]])
+        return _xlsx(
+            f"Supplier ledger — {st['party']}"[:60],
+            f"{st['date_from']:%d %b %Y} to {st['date_to']:%d %b %Y} · "
+            "balance is what is owed to the supplier; a minus is an advance",
+            head + (["Payments USD", "Purchases USD", "Balance USD"]
+                    if usd else [])
+            + ["Payments MVR", "Purchases MVR", "Balance MVR"],
+            rows,
+            ["", "", "Total", ""]
+            + ([st["usd_debit"], st["usd_credit"], st["usd_closing"]]
+               if usd else [])
+            + [st["debit"], st["credit"], st["closing"]],
+            [12, 10, 52, 30] + ([14, 14, 15] if usd else []) + [15, 15, 16],
+            f"supplier-ledger-{st['date_to']}")
+    return Response(st)
 
 
 # ---- QuickBooks-style transactions (core/books.py) --------------------------

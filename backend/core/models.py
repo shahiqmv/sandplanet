@@ -1317,6 +1317,12 @@ class Supplier(models.Model):
     default_incoterm = models.CharField(max_length=12, blank=True)  # e.g. FOB
     credit_days = models.PositiveIntegerField(null=True, blank=True)  # default
     #  credit period; prefills a PR vendor line, drives the payable due date
+    # The supplier's GST registration (TIN) and business registration number,
+    # as printed on their tax invoice. MIRA's input tax statement lists the
+    # TIN against every invoice claimed, so accounts need it on the record
+    # the purchase was made from (accounts 2026-11-29).
+    tin = models.CharField(max_length=40, blank=True)
+    reg_no = models.CharField(max_length=40, blank=True)
     contact_person = models.TextField(blank=True)
     phone = models.TextField(blank=True)
     email = models.TextField(blank=True)
@@ -9805,6 +9811,68 @@ class LedgerParty(models.Model):
 
     def __str__(self):
         return self.name
+
+
+def supplier_invoice_path(instance, filename):
+    import uuid
+    ext = ("." + filename.rsplit(".", 1)[1].lower()[:6]) if "." in filename else ""
+    return f"books/supplier-invoice/{uuid.uuid4().hex[:14]}{ext}"
+
+
+class SupplierInvoice(models.Model):
+    """A supplier's tax invoice for a purchase made through Planet, entered
+    by accounts when the paper arrives (accounts 2026-11-29).
+
+    Planet knows a purchase from its order: what was agreed, with whom, and
+    what has been paid. The books want the supplier's own document — its
+    number and date for the input tax statement, and its figures, which are
+    what the purchase really cost when the price moved or a discount was
+    given after the order. One invoice belongs to one vendor row of a PR
+    (one order); an order delivered in parts has several.
+
+    Never edited: a wrong one is voided and entered again, so the entry it
+    posted is reversed, not rewritten."""
+
+    document = models.ForeignKey(Document, on_delete=models.PROTECT,
+                                 related_name="supplier_invoices")   # the PR
+    document_line = models.ForeignKey(DocumentLine, on_delete=models.PROTECT,
+                                      related_name="supplier_invoices")
+    supplier = models.ForeignKey(Supplier, on_delete=models.PROTECT, null=True,
+                                 blank=True, related_name="invoices")
+    # the supplier as the order names it — the party in the books
+    vendor = models.CharField(max_length=160)
+    invoice_no = models.CharField(max_length=60)
+    invoice_date = models.DateField()
+    currency = models.CharField(max_length=3, default="MVR")
+    net = models.DecimalField(max_digits=14, decimal_places=2)      # before GST
+    gst = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    total = models.DecimalField(max_digits=14, decimal_places=2)
+    # MIRA allows input tax only against a valid tax invoice. Without one the
+    # GST is part of what the goods cost.
+    tax_invoice_held = models.BooleanField(default=True)
+    # The last invoice of its order: whatever the order said beyond what has
+    # been invoiced will not be billed (a price difference or a discount).
+    # False while more deliveries, and more invoices, are still to come.
+    final = models.BooleanField(default=True)
+    note = models.CharField(max_length=300, blank=True)
+    attachment = models.FileField(upload_to=supplier_invoice_path, null=True,
+                                  blank=True)
+    entered_by = models.ForeignKey(User, on_delete=models.PROTECT,
+                                   related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    is_void = models.BooleanField(default=False)
+    void_reason = models.CharField(max_length=300, blank=True)
+    voided_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                  blank=True, related_name="+")
+    voided_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-invoice_date", "-id"]
+        indexes = [models.Index(fields=["document_line", "is_void"]),
+                   models.Index(fields=["invoice_date"])]
+
+    def __str__(self):
+        return f"{self.invoice_no} ({self.vendor})"
 
 
 class LedgerTxnApply(models.Model):

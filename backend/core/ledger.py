@@ -684,7 +684,21 @@ def account_ledger(account, date_from=None, date_to=None):
         d=Sum("debit"), c=Sum("credit"))
     opening = ((op["d"] or ZERO) - (op["c"] or ZERO)) * sign
     bal = opening
-    rows, dr_t, cr_t = [], ZERO, ZERO
+    # A foreign-currency account — or one with dollar entries on it — is
+    # also told in that currency: each line's own amount and a balance
+    # beside the rufiyaa (accounts 2026-11-29). A line with no foreign
+    # amount moves only the rufiyaa (an exchange difference).
+    fc = account.currency if account.currency not in ("", BASE) else ""
+    if not fc and lines.filter(currency="USD",
+                               amount_fc__isnull=False).exists():
+        fc = "USD"
+    fbal = fc_opening = ZERO
+    if fc:
+        fo = lines.filter(entry__date__lt=date_from, currency=fc).aggregate(
+            d=Sum("amount_fc", filter=Q(debit__gt=0)),
+            c=Sum("amount_fc", filter=Q(credit__gt=0)))
+        fbal = fc_opening = ((fo["d"] or ZERO) - (fo["c"] or ZERO)) * sign
+    rows, dr_t, cr_t, fdr, fcr = [], ZERO, ZERO, ZERO, ZERO
     for ln in (lines.filter(entry__date__gte=date_from,
                             entry__date__lte=date_to)
                .select_related("entry", "site", "project")
@@ -692,6 +706,11 @@ def account_ledger(account, date_from=None, date_to=None):
         bal += (ln.debit - ln.credit) * sign
         dr_t += ln.debit
         cr_t += ln.credit
+        own = ln.amount_fc if fc and ln.currency == fc and ln.amount_fc else None
+        if own is not None:
+            fbal += (own if ln.debit else -own) * sign
+            fdr += own if ln.debit else ZERO
+            fcr += own if ln.credit else ZERO
         rows.append({
             "entry": ln.entry_id, "ref": ln.entry.ref, "date": ln.entry.date,
             "kind": ln.entry.kind, "memo": ln.entry.memo,
@@ -700,6 +719,9 @@ def account_ledger(account, date_from=None, date_to=None):
             "project": ln.project.code if ln.project_id else "",
             "currency": ln.currency, "amount_fc": ln.amount_fc,
             "debit": ln.debit, "credit": ln.credit, "balance": bal,
+            "fc_debit": own if own is not None and ln.debit else None,
+            "fc_credit": own if own is not None and ln.credit else None,
+            "fc_balance": fbal if fc else None, "fx_rate": ln.fx_rate,
             "source_ref": ln.entry.source_ref,
         })
     return {"account": {"id": account.id, "code": account.code,
@@ -708,7 +730,9 @@ def account_ledger(account, date_from=None, date_to=None):
                         "currency": account.currency or BASE,
                         "debit_normal": account.debit_normal},
             "date_from": date_from, "date_to": date_to, "opening": opening,
-            "debit": dr_t, "credit": cr_t, "closing": bal, "rows": rows}
+            "debit": dr_t, "credit": cr_t, "closing": bal,
+            "fc": fc, "fc_opening": fc_opening, "fc_debit": fdr,
+            "fc_credit": fcr, "fc_closing": fbal, "rows": rows}
 
 
 def journal_filter(qs, params):

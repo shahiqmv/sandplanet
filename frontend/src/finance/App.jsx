@@ -24,6 +24,7 @@ import GstPage from "./GstPage.jsx";
 import ImportPage from "./ImportPage.jsx";
 import JournalsPage from "./JournalsPage.jsx";
 import PostingPage from "./PostingPage.jsx";
+import { PurchaseInvoicesPage, SupplierLedgerPage } from "./PurchasePages.jsx";
 import ReconcilePage from "./ReconcilePage.jsx";
 import RentalsPage from "./RentalsPage.jsx";
 import { LedgerPage, TrialBalancePage } from "./ReportsPages.jsx";
@@ -43,7 +44,12 @@ const SECTIONS = [
     ["banking", "Accounts", BOOK_ROLES],
     ["reconcile", "Reconcile", BOOK_ROLES]]],
   // the books' own purchases and sales on credit, QuickBooks-style
+  // first what Planet's own purchases need — the supplier's invoice, the
+  // supplier's account (accounts 2026-11-29); then bills for what Planet
+  // does not hold
   ["purchases", "Purchases", [
+    ["purchase-invoices", "Purchase invoices", BOOK_ROLES],
+    ["supplier-ledger", "Supplier ledger", BOOK_ROLES],
     ["bills", "Bills", BOOK_ROLES],
     ["suppliers", "Suppliers", BOOK_ROLES],
     ["ap-aging", "What we owe", BOOK_ROLES]]],
@@ -417,7 +423,9 @@ export default function App() {
   const active = sections.find(([, , pages]) => pages.some(([k]) => k === page)) || sections[0];
   const canWrite = ["FINANCE", "ADMIN"].includes(me.role);
   const label = (key) => ALL_PAGES.find(([k]) => k === key)?.[1] || "Overview";
-  const title = (w) => label(can(w.page) ? w.page : "home") + (w.sub ? ` · ${w.sub}` : "");
+  // a supplier's name travels in the address encoded; read it back for the tab
+  const plain = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+  const title = (w) => label(can(w.page) ? w.page : "home") + (w.sub ? ` · ${plain(w.sub)}` : "");
 
   // one page's screen; its own links move that page, not the one in front
   function screen(w) {
@@ -444,6 +452,8 @@ export default function App() {
         {pg === "receivables" && <ReceivablesPage me={me} />}
         {pg === "banking" && <BankingPage sub={sub} go={go} settings={settings} canEdit={canWrite} key={sub || "home"} />}
         {pg === "reconcile" && <ReconcilePage sub={sub} go={go} />}
+        {pg === "purchase-invoices" && <PurchaseInvoicesPage go={go} canEdit={canWrite} openDoc={openDoc} />}
+        {pg === "supplier-ledger" && <SupplierLedgerPage sub={sub} go={go} settings={settings} />}
         {pg === "bills" && <DocsPage side="AP" sub={sub} go={go} settings={settings} canEdit={canWrite} key={sub || "list"} />}
         {pg === "suppliers" && <PartiesPage side="AP" sub={sub} go={go} canEdit={canWrite} />}
         {pg === "ap-aging" && <AgingPage side="AP" go={go} />}
