@@ -1702,6 +1702,30 @@ class BoqCannotBeRewrittenUnderAClaimTests(TestCase):
         _, err = self.commercial.set_boq_lock(self.project, False, self.qs)
         self.assertIsNone(err)
 
+    def test_an_advance_claim_does_not_hold_the_bill_shut(self):
+        """It values no line of the bill, so there is nothing for an edit to
+        destroy. A bill locked by hand with only its advance claimed could
+        not be reopened to enter missing quantities (SFR CASUAL)."""
+        self.claim.items.all().delete()
+        self.claim.claim_type = "ADVANCE"
+        self.claim.status = "PAID"
+        self.claim.save(update_fields=["claim_type", "status"])
+        self.boq.is_locked = True
+        self.boq.save(update_fields=["is_locked"])
+        _, err = self.commercial.set_boq_lock(self.project, False, self.qs)
+        self.assertIsNone(err)
+        self.boq.refresh_from_db()
+        self.assertFalse(self.boq.is_locked)
+        rows = [{"id": self.item.id, "item_code": "A",
+                 "description": "Mobilise", "unit": "Item", "qty": "3",
+                 "rate": "100"}]
+        boq, err = self.commercial.set_boq_items(self.project, rows, self.qs)
+        self.assertIsNone(err)
+        self.assertEqual(self.BoqItem.objects.get(pk=self.item.pk).qty,
+                         self.Decimal("3"))
+        self.assertEqual(self.claim.__class__.objects.get(
+            pk=self.claim.pk).status, "PAID")            # the claim stands
+
     def test_an_unclaimed_boq_still_saves_normally(self):
         self.claim.items.all().delete()
         self.boq.is_locked = False

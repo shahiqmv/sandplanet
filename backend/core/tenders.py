@@ -198,6 +198,11 @@ def edit_tender(t, data, actor):
         t.discount_label = (data.get("discount_label") or "").strip()[:80]
     if not t.client_name.strip() or not t.title.strip():
         return "A tender needs a client and a title."
+    if "extra_terms" in data:
+        terms, err = clean_extra_terms(data.get("extra_terms"))
+        if err:
+            return err
+        t.extra_terms = terms
     if "provisional_items" in data:
         err = set_provisional_items(t, data.get("provisional_items"))
         if err:
@@ -212,6 +217,29 @@ def edit_tender(t, data, actor):
                       "offer_rate": str(t.offer_rate or ""),
                       "was": [was[0], was[1], str(was[2] or "")]})
     return None
+
+
+def clean_extra_terms(rows):
+    """(terms, error) — the offer's further terms as [{"label", "text"}].
+    A row left wholly blank is dropped; a row with only half of it is asked
+    about, because a title with no wording, or wording under no title, would
+    print as a mistake on a client's document."""
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict):
+            continue
+        label = str(r.get("label") or "").strip()
+        text = str(r.get("text") or "").strip()
+        if not label and not text:
+            continue
+        if not label:
+            return None, "Give each additional term a title."
+        if not text:
+            return None, f"'{label}' has no wording — write the term or remove it."
+        out.append({"label": label[:80], "text": text})
+    if len(out) > 60:
+        return None, "That is more additional terms than one offer can carry."
+    return out, None
 
 
 def set_provisional_items(t, rows):
@@ -745,9 +773,12 @@ DEFAULT_TERMS = {
     "payment_terms": ("40% advance with Letter of Award; 50% on progress "
                       "monthly payment; 5% on completion and handover; 5% "
                       "after the defects liability period"),
-    "client_provides": ("Transport of materials and workers to site, "
-                        "accommodation, meals and drinking water for workers, "
-                        "power and lighting for the works, storage space"),
+    # One entry to a line: "By client" is a list on the offer (owner
+    # 2026-11-29).
+    "client_provides": ("Transport of materials and workers to site\n"
+                        "Accommodation, meals and drinking water for workers\n"
+                        "Power and lighting for the works\n"
+                        "Storage space"),
     "exclusions": ("Any works, permits or approvals not expressly described "
                    "in this bill of quantities"),
     "variations": ("Any change to scope, quantity or specification will be "
@@ -1001,6 +1032,48 @@ def offer_date(t):
     return timezone.localtime(sent.at).date() if sent else doc.doc_date
 
 
+def by_client_bill_items(boq):
+    """The bill lines answered "By client", as they read without the
+    bracketed tag the QS used to write after them."""
+    import re
+    if boq is None:
+        return []
+    out = []
+    for it in boq.items.all().order_by("sort_order", "id"):
+        if it.is_heading or it.price_note != "BY_CLIENT":
+            continue
+        text = re.sub(r"\s*[(\[][^()\[\]]{1,20}[)\]]\s*\.?\s*$", "",
+                      (it.description or "").strip()).strip()
+        if text:
+            out.append(text)
+    return out
+
+
+def by_client_entries(t, boq=None):
+    """Everything the client provides, for the offer's terms: what the QS
+    listed, then the bill's own "By client" lines that the list does not
+    already name. Two places said it before — a sentence in the terms and a
+    tag on a bill line — and neither was the whole of it (owner 2026-11-29)."""
+    boq = boq if boq is not None else boq_for(t)
+    typed = [x.strip() for x in
+             (t.client_provides or DEFAULT_TERMS["client_provides"]).splitlines()
+             if x.strip()]
+    seen = {x.lower().rstrip(".") for x in typed}
+    out = list(typed)
+    for text in by_client_bill_items(boq):
+        key = text.lower().rstrip(".")
+        if key not in seen:
+            seen.add(key)
+            out.append(text)
+    return out
+
+
+def _as_list(entries):
+    """One entry reads as a sentence; several print one to a line."""
+    return entries[0] if len(entries) == 1 else "\n".join(
+        f"\u2022 {x}" for x in entries)
+
+
 def _heading_text(it):
     """What a heading row prints. A trade heading inside a bill — "3.1 Earth
     Works" — prints its own title. It used to print the name of the bill it
@@ -1038,6 +1111,17 @@ def _line_fmt(it, rate, split=False):
     of zeros against them read as prices (owner 2026-11-26, TDR-BVR-001)."""
     def f(v):
         return _money(v) if v else ""
+    if it.price_note and not it.is_heading:
+        # "By client", "Included", "N/A", "Excluded": said where the money
+        # would be, in each currency's amount column, with no rate.
+        said = it.price_note_label
+        n_rate = 2 if split else 1
+        cells = [""] * n_rate + [said]
+        out = {"rate": "", "amount": said, "cells": cells}
+        if rate is not None:
+            out.update({"rate_usd": "", "amount_usd": said,
+                        "cells": cells + cells})
+        return out
     priced = (it.rate_supply is not None or it.rate_install is not None)
     if rate is None:
         out = {"rate": f(it.rate_total) if priced else "",
@@ -1099,11 +1183,14 @@ def submission_context(t):
           f"amounts are shown beside them for reference. GST at "
           f"{t.gst_percent:g}% shown separately") if rate is not None else
          f"{t.currency}. GST at {t.gst_percent:g}% shown separately"),
-        ("By client", t.client_provides or DEFAULT_TERMS["client_provides"]),
+        ("By client", _as_list(by_client_entries(t, boq))),
         ("Exclusions", t.exclusions or DEFAULT_TERMS["exclusions"]),
         ("Variations", t.variations or DEFAULT_TERMS["variations"]),
         ("Warranty / DLP",
          t.warranty_terms or DEFAULT_TERMS["warranty_terms"]),
+        # then whatever further terms this offer carries, in their own order
+        *[(x.get("label", ""), x.get("text", ""))
+          for x in (t.extra_terms or []) if isinstance(x, dict)],
     ]
     return {
         "mark_src": mark_src(), "font_dir": _font_dir(),

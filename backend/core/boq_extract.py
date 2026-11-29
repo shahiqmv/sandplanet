@@ -125,8 +125,9 @@ _SYSTEM = (
     "many near-identical lines (the same work for different areas / villas / "
     "blocks); return each one. Returning only some of the lines is a failure.\n"
     "- Return one row per BOQ line, in document order.\n"
-    "- If a line's rate is a note rather than a figure ('Included', 'Rate "
-    "only', 'PS', 'Provisional'), keep that text as its rate.\n"
+    "- If a line's rate is a note rather than a figure ('Included', 'By "
+    "Client', 'N/A', 'Excluded', 'Rate only', 'PS', 'Provisional'), keep "
+    "that text as its rate.\n"
     "- A bill/section/trade title or a preamble note with no quantity or rate "
     "is a heading (is_heading=true); set its description and leave money "
     "fields empty.\n"
@@ -336,14 +337,19 @@ def row_warnings(row):
     install = _dec_or_none(row.get("rate_install"))
     combined = _dec_or_none(row.get("rate_combined"))
     has_rate = any(x is not None for x in (supply, install, combined))
+    # "By Client", "Included", "N/A", "Excluded" where the rate goes is the
+    # line's answer, not a number gone wrong and not a rate left out.
+    from .commercial import note_from_text, row_price_note
+    noted = bool(row_price_note(row, row.get("description") or ""))
     # a value present but unparseable
     for f in ("qty", "rate_supply", "rate_install", "rate_combined"):
         val = row.get(f)
-        if val and _dec_or_none(val) is None:
+        if val and _dec_or_none(val) is None and not (
+                f != "qty" and note_from_text(val)):
             w.append(f"{f.replace('_', ' ')} isn't a number")
     if (qty is not None or has_rate) and not row.get("unit"):
         w.append("missing unit")
-    if qty is not None and not has_rate:
+    if qty is not None and not has_rate and not noted:
         w.append("no rate")
     if has_rate and qty is None:
         w.append("no quantity")

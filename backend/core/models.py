@@ -4177,6 +4177,12 @@ class Tender(models.Model):
     exclusions = models.TextField(blank=True)
     variations = models.TextField(blank=True)
     warranty_terms = models.TextField(blank=True)    # DLP
+    # Further terms, as many as the offer needs: [{"label", "text"}, …] in
+    # the order they print, after the standing ones. The five boxes above
+    # were all there was, and each client brings terms of its own — working
+    # hours, access, liquidated damages, materials on site (owner
+    # 2026-11-29).
+    extra_terms = models.JSONField(default=list, blank=True)
     # A negotiated lump sum off the offer. Some revisions are won on a
     # discount rather than a re-price, and there was nowhere to say so — it
     # was either buried in a bill or left off the summary entirely (owner
@@ -4552,8 +4558,27 @@ class BoqItem(models.Model):
     # BOQ total and is claimed by % like any other line (owner 2026-07-27).
     is_discount = models.BooleanField(default=False)
 
+    class PriceNote(models.TextChoices):
+        BY_CLIENT = "BY_CLIENT", "By client"
+        INCLUDED = "INCLUDED", "Included"
+        NA = "NA", "N/A"
+        EXCLUDED = "EXCLUDED", "Excluded"
+
+    # Why a line carries no price. A bill item is never left blank: under the
+    # usual conditions an unpriced item is deemed covered by the other rates,
+    # so a blank against "Electricity for works" says we are paying for it.
+    # The item is answered in the money column instead — By client, Included
+    # (in our other rates), N/A or Excluded — and has no rate (owner
+    # 2026-11-29).
+    price_note = models.CharField(max_length=10, blank=True,
+                                  choices=PriceNote.choices)
+
     class Meta:
         ordering = ["sort_order", "id"]
+
+    @property
+    def price_note_label(self):
+        return self.get_price_note_display() if self.price_note else ""
 
     @property
     def rate_total(self):

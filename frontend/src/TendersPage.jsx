@@ -1487,6 +1487,25 @@ function Proposal({ t, can, busy, save }) {
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const setProvAt = (i, k, v) =>
     setProv(prov.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  // The five standing terms are not all an offer needs: each client brings
+  // its own, so the list below is open-ended (owner 2026-11-29).
+  const [extra, setExtra] = useState(
+    (t.extra_terms || []).map((x) => ({ label: x.label || "",
+                                        text: x.text || "" })));
+  const setExtraAt = (i, k, v) =>
+    setExtra(extra.map((r, j) => (j === i ? { ...r, [k]: v } : r)));
+  // What the client provides: a list, one entry to a line of the stored
+  // text. The bill lines answered "By client" join it on the printed offer.
+  const [byClient, setByClient] = useState(
+    (t.client_provides || "").split("\n").map((x) => x.trim())
+      .filter(Boolean));
+  const moveExtra = (i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= extra.length) return;
+    const next = extra.slice();
+    [next[i], next[j]] = [next[j], next[i]];
+    setExtra(next);
+  };
   const lab = { fontSize: 11.5, color: "var(--muted)", display: "block",
                 marginBottom: 2 };
   const area = { ...inputStyle, width: "100%", fontFamily: "inherit" };
@@ -1595,9 +1614,52 @@ function Proposal({ t, can, busy, save }) {
             None — the offer carries no allowances.</p>)}
       </div>
 
-      {[["payment_terms", "Payment terms"],
-        ["client_provides", "By client"],
-        ["exclusions", "Exclusions"],
+      <label>
+        <span style={lab}>Payment terms</span>
+        <textarea value={f.payment_terms} onChange={set("payment_terms")}
+                  rows={2} disabled={!can} style={area} />
+      </label>
+
+      <div style={{ border: "1px solid var(--sp-border, #d8e1e8)",
+                    borderRadius: 8, padding: 10 }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+          <strong style={{ fontSize: 12.5, color: "var(--sp-navy)" }}>
+            By client</strong>
+          <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+            what the client provides — one entry each; they print as a list</span>
+        </div>
+        {byClient.map((x, i) => (
+          <div key={i} style={{ display: "flex", gap: 8, marginTop: 6 }}>
+            <input value={x} disabled={!can}
+                   onChange={(e) => setByClient(byClient.map(
+                     (y, j) => (j === i ? e.target.value : y)))}
+                   placeholder="e.g. Power and lighting for the works"
+                   style={{ ...inputStyle, flex: 1 }} />
+            {can && (
+              <Btn variant="ghost" title="Remove this entry"
+                   onClick={() => setByClient(
+                     byClient.filter((_, j) => j !== i))}>✕</Btn>)}
+          </div>))}
+        {can && (
+          <div style={{ marginTop: 8 }}>
+            <Btn variant="ghost"
+                 onClick={() => setByClient((x) => [...x, ""])}>
+              + Add an entry</Btn>
+          </div>)}
+        {(t.by_client_bill || []).length > 0 && (
+          <div style={{ marginTop: 8, fontSize: 12 }}>
+            <span style={{ color: "var(--muted)" }}>
+              Also printed, from the bill lines marked By client:</span>
+            <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
+              {t.by_client_bill.map((x, i) => <li key={i}>{x}</li>)}
+            </ul>
+          </div>)}
+        {byClient.length === 0 && !(t.by_client_bill || []).length && (
+          <p style={{ fontSize: 12, color: "var(--muted)", margin: "6px 0 0" }}>
+            Nothing listed — the offer prints the usual list.</p>)}
+      </div>
+
+      {[["exclusions", "Exclusions"],
         ["variations", "Variations"],
         ["warranty_terms", "Warranty / DLP"]].map(([k, label]) => (
         <label key={k}>
@@ -1605,6 +1667,49 @@ function Proposal({ t, can, busy, save }) {
           <textarea value={f[k]} onChange={set(k)} rows={2} disabled={!can}
                     style={area} />
         </label>))}
+
+      <div style={{ border: "1px solid var(--sp-border, #d8e1e8)",
+                    borderRadius: 8, padding: 10 }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: 8 }}>
+          <strong style={{ fontSize: 12.5, color: "var(--sp-navy)" }}>
+            Additional terms</strong>
+          <span style={{ fontSize: 11.5, color: "var(--muted)" }}>
+            as many as this offer needs — each prints under Terms and
+            conditions, after the ones above, in this order</span>
+        </div>
+        {extra.map((r, i) => (
+          <div key={i} style={{ display: "flex", gap: 8, marginTop: 8,
+                                alignItems: "flex-start" }}>
+            <input value={r.label} disabled={!can}
+                   onChange={(e) => setExtraAt(i, "label", e.target.value)}
+                   placeholder="Title — e.g. Working hours"
+                   style={{ ...inputStyle, flex: "0 0 200px" }} />
+            <textarea value={r.text} disabled={!can} rows={2}
+                      onChange={(e) => setExtraAt(i, "text", e.target.value)}
+                      placeholder="The term, as it should read on the offer"
+                      style={{ ...area, flex: 1, width: "auto" }} />
+            {can && (
+              <span style={{ display: "flex", gap: 2 }}>
+                <Btn variant="ghost" title="Move up" disabled={i === 0}
+                     onClick={() => moveExtra(i, -1)}>▲</Btn>
+                <Btn variant="ghost" title="Move down"
+                     disabled={i === extra.length - 1}
+                     onClick={() => moveExtra(i, 1)}>▼</Btn>
+                <Btn variant="ghost" title="Remove this term"
+                     onClick={() => setExtra(extra.filter((_, j) => j !== i))}>
+                  ✕</Btn>
+              </span>)}
+          </div>))}
+        {can && (
+          <div style={{ marginTop: 8 }}>
+            <Btn variant="ghost"
+                 onClick={() => setExtra((x) => [...x, { label: "", text: "" }])}>
+              + Add a term</Btn>
+          </div>)}
+        {extra.length === 0 && (
+          <p style={{ fontSize: 12, color: "var(--muted)", margin: "6px 0 0" }}>
+            None — the offer prints the standing terms only.</p>)}
+      </div>
 
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         {[["prepared_by", "Prepared by (QS)"], ["reviewed_by", "Reviewed by"],
@@ -1620,6 +1725,10 @@ function Proposal({ t, can, busy, save }) {
         <div>
           <Btn disabled={busy}
                onClick={() => save({ ...f, provisional_items: prov,
+                                     client_provides: byClient
+                                       .map((x) => x.trim()).filter(Boolean)
+                                       .join("\n"),
+                                     extra_terms: extra,
                                      ...(pricing ? kindBody(kind, rate) : {}) })}>
             Save these terms</Btn>
         </div>)}

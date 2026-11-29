@@ -102,6 +102,10 @@ def _row(t, full=False):
             "client_provides": t.client_provides,
             "exclusions": t.exclusions, "variations": t.variations,
             "warranty_terms": t.warranty_terms,
+            "extra_terms": t.extra_terms or [],
+            # the bill lines answered "By client" — they print with the
+            # By-client list on the offer
+            "by_client_bill": svc.by_client_bill_items(svc.boq_for(t)),
             "discount_amount": t.discount_amount,
             "discount_label": t.discount_label,
             "provisional_items": [

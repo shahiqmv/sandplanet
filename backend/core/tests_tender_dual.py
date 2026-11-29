@@ -418,8 +418,9 @@ class TwoCurrencyBillCaptureTests(DualOfferBase):
 
 
 class UnpricedLinePrintTests(DualOfferBase):
-    """A note or a "by client" item among the priced lines prints no figure.
-    It printed 0.00 in the amount column, which read as a price."""
+    """A note among the priced lines prints no figure — it printed 0.00 in
+    the amount column, which read as a price. A line the client provides is
+    answered there: "By client" (see tests_boq_price_note)."""
 
     ROWS = [
         {"description": "Bill 1"},
@@ -435,7 +436,7 @@ class UnpricedLinePrintTests(DualOfferBase):
         self.price(t["id"], self.ROWS)
         ctx = svc.submission_context(self.tender(t["id"]))
         _, by_client, note, deck = ctx["boq_rows"]
-        self.assertEqual(by_client["cells"], ["", ""])
+        self.assertEqual(by_client["cells"], ["", "By client"])
         self.assertEqual(note["cells"], ["", ""])
         self.assertEqual(deck["cells"], ["12.50", "125.00"])
         self.assertEqual(ctx["bill_tot_cells"], ["125.00"])       # total stands
@@ -446,7 +447,8 @@ class UnpricedLinePrintTests(DualOfferBase):
         self.price(rows=self.ROWS)                 # MVR with USD shown, at 22
         ctx = svc.submission_context(self.tender())
         _, by_client, note, deck = ctx["boq_rows"]
-        self.assertEqual(by_client["cells"], ["", "", "", ""])
+        self.assertEqual(by_client["cells"],
+                         ["", "By client", "", "By client"])
         self.assertEqual(note["cells"], ["", "", "", ""])
         self.assertEqual(deck["cells"],
                          ["275.00", "2,750.00", "12.50", "125.00"])

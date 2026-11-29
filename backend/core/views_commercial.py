@@ -60,7 +60,7 @@ class BoqItemSerializer(serializers.ModelSerializer):
                   "unit_cost", "markup_percent", "labour_cost",
                   "labour_markup_percent", "cost_amount", "has_working",
                   "is_heading", "is_discount", "amount", "amount_supply",
-                  "amount_install"]
+                  "amount_install", "price_note", "price_note_label"]
 
 
 def _boq_payload(project):

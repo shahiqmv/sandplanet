@@ -728,6 +728,20 @@ function BoqTable({ boq, working, onWork }) {
                            color: "#b0402f" }}>{fmt(it.amount)}</td>
               {working && <td style={td} />}
             </tr>
+          ) : it.price_note ? (
+            // No price of its own: the line is answered where the money goes.
+            <tr key={it.id}>
+              <td style={td}>{it.item_code}</td>
+              <td style={{ ...td, whiteSpace: "pre-wrap" }}>{it.description}</td>
+              <td style={td}>{it.unit}</td>
+              <td style={{ ...td, textAlign: "right" }}>
+                {it.qty != null ? fmt(it.qty) : ""}</td>
+              <td style={td} colSpan={(split ? 2 : 1) + (working ? (split ? 4 : 2) : 0)} />
+              <td style={{ ...td, textAlign: "right", fontWeight: 600,
+                           color: "var(--muted)", whiteSpace: "nowrap" }}>
+                {it.price_note_label}</td>
+              {working && <td style={td} />}
+            </tr>
           ) : (
             <tr key={it.id}>
               <td style={td}>{it.item_code}</td>
@@ -786,7 +800,7 @@ function BoqEditor({ root, boq, onDone, working }) {
   const blank = () => ({ section: "", item_code: "", description: "",
     unit: "", qty: "", unit_cost: "", markup_percent: "", rate_supply: "",
     labour_cost: "", labour_markup_percent: "", rate_install: "",
-    is_heading: false, is_discount: false });
+    is_heading: false, is_discount: false, price_note: "" });
   const [rows, setRows] = useState(
     boq.items.length
       ? boq.items.map((i) => ({ id: i.id, section: i.section,
@@ -797,12 +811,20 @@ function BoqEditor({ root, boq, onDone, working }) {
           labour_cost: i.labour_cost ?? "",
           labour_markup_percent: i.labour_markup_percent ?? "",
           rate_install: i.rate_install ?? "", is_heading: i.is_heading,
-          is_discount: i.is_discount }))
+          is_discount: i.is_discount, price_note: i.price_note || "" }))
       : [blank()]);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const set = (i, k, v) =>
     setRows(rows.map((r, j) => j === i ? { ...r, [k]: v } : r));
+  // A line the client provides, or one covered by our other rates, has no
+  // price of its own — it is answered in the money column instead of being
+  // left blank, which would read as included (owner 2026-11-29).
+  const setNote = (i, v) => setRows(rows.map((r, j) => j !== i ? r : (v
+    ? { ...r, price_note: v, unit_cost: "", markup_percent: "",
+        rate_supply: "", labour_cost: "", labour_markup_percent: "",
+        rate_install: "" }
+    : { ...r, price_note: "" })));
   // The QS's working. Each leg is one equation — rate = cost × (1 + markup)
   // — so whichever of the three is typed, the others follow. Material and
   // labour have their own cost AND their own markup: on a supply-and-
@@ -848,7 +870,10 @@ function BoqEditor({ root, boq, onDone, working }) {
         <span style={{ fontSize: 12, color: "var(--muted)" }}>
           Tick <b>H</b> for a bill/section heading. Tick <b>D</b> for a discount
           — enter the amount in Material; it lowers the BOQ total and is claimed
-          by % like any line. Leave Labour blank for a combined rate.
+          by % like any line. Leave Labour blank for a combined rate. A line
+          with no price of its own is answered under <b>Price</b> — By
+          client, Included, N/A or Excluded — and prints that in its amount
+          column.
           {working && <> <b>Cost</b> and <b>Mk %</b> are your working and
           never print: on each leg, type any two of cost, markup and rate and
           the third follows.</>}</span>
@@ -865,6 +890,7 @@ function BoqEditor({ root, boq, onDone, working }) {
         <table style={{ borderCollapse: "collapse", fontSize: 12 }}>
           <thead><tr>
             {["H", "D", "Section", "Code", "Description", "Unit", "Qty",
+              "Price",
               ...(working ? ["Mat. cost", "Mk %"] : []),
               working ? "Material rate" : "Material",
               ...(working ? ["Lab. cost", "Mk %"] : []),
@@ -897,20 +923,31 @@ function BoqEditor({ root, boq, onDone, working }) {
                 <td style={td}><input value={r.qty} type="number" style={cell(70)}
                   disabled={r.is_heading || r.is_discount}
                   onChange={(e) => set(i, "qty", e.target.value)} /></td>
+                <td style={td}>
+                  <select value={r.price_note || ""} style={cell(92)}
+                          title="Why the line has no price, if it has none"
+                          disabled={r.is_heading || r.is_discount}
+                          onChange={(e) => setNote(i, e.target.value)}>
+                    <option value="">priced</option>
+                    <option value="BY_CLIENT">By client</option>
+                    <option value="INCLUDED">Included</option>
+                    <option value="NA">N/A</option>
+                    <option value="EXCLUDED">Excluded</option>
+                  </select></td>
                 {working && (
                   <td style={td}><input value={r.unit_cost} type="number"
                     style={{ ...cell(80), background: "#fbf7ea" }}
                     title="Expected cost per unit — internal"
-                    disabled={r.is_heading || r.is_discount}
+                    disabled={r.is_heading || r.is_discount || !!r.price_note}
                     onChange={(e) => work(i, "unit_cost", e.target.value)} /></td>)}
                 {working && (
                   <td style={td}><input value={r.markup_percent} type="number"
                     style={{ ...cell(66), background: "#fbf7ea" }}
                     title="Markup on cost, % — internal"
-                    disabled={r.is_heading || r.is_discount}
+                    disabled={r.is_heading || r.is_discount || !!r.price_note}
                     onChange={(e) => work(i, "markup_percent", e.target.value)} /></td>)}
                 <td style={td}><input value={r.rate_supply} type="number"
-                  style={cell(80)} disabled={r.is_heading}
+                  style={cell(80)} disabled={r.is_heading || !!r.price_note}
                   placeholder={r.is_discount ? "Discount amt" : ""}
                   onChange={(e) => (working ? work : set)(i, "rate_supply",
                                                           e.target.value)} /></td>
@@ -918,17 +955,18 @@ function BoqEditor({ root, boq, onDone, working }) {
                   <td style={td}><input value={r.labour_cost} type="number"
                     style={{ ...cell(80), background: "#fbf7ea" }}
                     title="Expected labour cost per unit — internal"
-                    disabled={r.is_heading || r.is_discount}
+                    disabled={r.is_heading || r.is_discount || !!r.price_note}
                     onChange={(e) => work(i, "labour_cost", e.target.value)} /></td>)}
                 {working && (
                   <td style={td}><input value={r.labour_markup_percent}
                     type="number" style={{ ...cell(66), background: "#fbf7ea" }}
                     title="Markup on labour cost, % — internal"
-                    disabled={r.is_heading || r.is_discount}
+                    disabled={r.is_heading || r.is_discount || !!r.price_note}
                     onChange={(e) => work(i, "labour_markup_percent",
                                           e.target.value)} /></td>)}
                 <td style={td}><input value={r.rate_install} type="number"
-                  style={cell(80)} disabled={r.is_heading || r.is_discount}
+                  style={cell(80)}
+                  disabled={r.is_heading || r.is_discount || !!r.price_note}
                   onChange={(e) => (working ? work : set)(i, "rate_install",
                                                           e.target.value)} /></td>
                 <td style={td}>

@@ -67,6 +67,56 @@ def normalise_header(h):
     }.get(key, "")
 
 
+# How a line that carries no price says why. Typed in a rate cell of an
+# imported or captured bill, or after the description in brackets — which is
+# how the QS wrote them before there was anywhere else to (owner 2026-11-29).
+_NOTE_WORDS = {
+    "by client": "BY_CLIENT", "by the client": "BY_CLIENT",
+    "by employer": "BY_CLIENT", "by the employer": "BY_CLIENT",
+    "by owner": "BY_CLIENT", "client": "BY_CLIENT",
+    "included": "INCLUDED", "incl": "INCLUDED", "incl.": "INCLUDED",
+    "inclusive": "INCLUDED",
+    "n/a": "NA", "na": "NA", "n.a.": "NA", "not applicable": "NA",
+    "excluded": "EXCLUDED", "excl": "EXCLUDED", "excl.": "EXCLUDED",
+    "not included": "EXCLUDED",
+}
+_NOTE_CODES = ("BY_CLIENT", "INCLUDED", "NA", "EXCLUDED")
+_NOTE_TAIL = None
+
+
+def note_from_text(v):
+    """The price note a cell's text names, or "". 'By Client' → BY_CLIENT."""
+    t = " ".join(str(v or "").strip().lower().split())
+    return _NOTE_WORDS.get(t, "")
+
+
+def note_from_description(desc):
+    """The note written in brackets at the end of a description —
+    'Water and electricity for works (By Client)'."""
+    import re
+    global _NOTE_TAIL
+    if _NOTE_TAIL is None:
+        _NOTE_TAIL = re.compile(r"[(\[]\s*([^()\[\]]{1,20}?)\s*[)\]]\s*\.?\s*$")
+    m = _NOTE_TAIL.search(desc or "")
+    return note_from_text(m.group(1)) if m else ""
+
+
+def row_price_note(r, desc=""):
+    """Why a row has no price: said outright, typed where the rate goes, or
+    bracketed after the description of a line with no rate."""
+    said = str(r.get("price_note") or "").strip().upper()
+    if said in _NOTE_CODES:
+        return said
+    for f in ("rate_supply", "rate_install", "rate_combined"):
+        note = note_from_text(r.get(f))
+        if note:
+            return note
+    if all(_dec(r.get(f)) is None
+           for f in ("rate_supply", "rate_install", "rate_combined")):
+        return note_from_description(desc)
+    return ""
+
+
 def _row_items(boq, rows):
     """Turn cleaned dict rows into (unsaved) BoqItem instances. A supply/labour
     split is used when either is present; a lone combined rate goes on the
@@ -85,23 +135,30 @@ def _row_items(boq, rows):
         install = _dec(r.get("rate_install"))
         if supply is None and install is None:
             supply = _dec(r.get("rate_combined"))   # combined rate → supply leg
+        # A line answered "By client", "Included", "N/A" or "Excluded" has no
+        # price of its own, and is an item whatever else it lacks.
+        note = ("" if r.get("is_heading") or r.get("is_discount")
+                else row_price_note(r, desc))
+        if note:
+            supply = install = None
         has_rate = supply is not None or install is not None
         # A discount is a lump-sum credit: its magnitude sits on the supply leg
         # (entered positive; BoqItem.amount returns it negative) and it is never
         # a heading.
         is_discount = bool(r.get("is_discount"))
         is_heading = (not is_discount) and (bool(r.get("is_heading")) or (
-            qty is None and not has_rate and not unit))
+            qty is None and not has_rate and not unit and not note))
+        blank = is_heading or bool(note)       # no working behind no price
         item = BoqItem(
             boq=boq, sort_order=i, section=section, item_code=code,
             description=desc, unit=unit, qty=qty, rate_supply=supply,
             rate_install=install, is_heading=is_heading,
-            is_discount=is_discount,
-            unit_cost=None if is_heading else _dec(r.get("unit_cost")),
-            markup_percent=None if is_heading
+            is_discount=is_discount, price_note=note,
+            unit_cost=None if blank else _dec(r.get("unit_cost")),
+            markup_percent=None if blank
             else _dec(r.get("markup_percent")),
-            labour_cost=None if is_heading else _dec(r.get("labour_cost")),
-            labour_markup_percent=None if is_heading
+            labour_cost=None if blank else _dec(r.get("labour_cost")),
+            labour_markup_percent=None if blank
             else _dec(r.get("labour_markup_percent")))
         # The editor sends the line it is editing; a line that keeps its id
         # keeps everything hanging off it (its workings).
@@ -116,7 +173,7 @@ def _row_items(boq, rows):
 ITEM_FIELDS = ("sort_order", "section", "item_code", "description", "unit",
                "qty", "rate_supply", "rate_install", "is_heading",
                "is_discount", "unit_cost", "markup_percent", "labour_cost",
-               "labour_markup_percent")
+               "labour_markup_percent", "price_note")
 
 
 def _write_items(boq, items):
@@ -292,6 +349,12 @@ def set_boq_lock(project, locked, actor):
     on a project with a PAID and a CERTIFIED claim against it (owner
     2026-08-15). A draft claim is nobody's commitment yet, so it does not
     block — but set_boq_items still will, until that draft is removed.
+
+    An ADVANCE claim does not block either: it is a percentage of the
+    contract sum and values no line of the bill. It used to — SFR's CASUAL
+    bill was locked by hand, its only claim was the advance, and the QS could
+    not unlock it to enter quantities the bill was missing (owner
+    2026-11-29).
     """
     from .models import ProgressClaim
     boq = getattr(project, "boq", None)
@@ -299,8 +362,9 @@ def set_boq_lock(project, locked, actor):
         return None, "There's no BOQ to lock yet."
     if not locked:
         committed = ProgressClaim.objects.filter(
-            project=project, variation__isnull=True).exclude(
-            status="DRAFT").order_by("seq")
+            project=project, variation__isnull=True,
+            items__isnull=False).exclude(
+            status="DRAFT").distinct().order_by("seq")
         refs = [c.ref for c in committed]
         if refs:
             return None, (
