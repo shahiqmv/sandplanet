@@ -543,8 +543,13 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
       <p style={{ margin: "10px 0 0" }}>
         <a href={`/api/v1/tenders/${t.id}/submission.pdf`} target="_blank"
            rel="noreferrer" style={{ fontSize: 13 }}>
-          ⬇ Submission pack ({current?.rev_label || "R0"}) — covering letter,
+          ⬇ {t.pack_cleared ? "Submission pack" : "Draft pack"}{" "}
+          ({current?.rev_label || "R0"}) — covering letter,
           summary{t.submit_our_format ? " and bill" : ""}</a>
+        {!t.pack_cleared && (
+          <span style={{ fontSize: 12, color: "var(--muted)", marginLeft: 8 }}>
+            Marked "Draft — not cleared for issue" on every page until a
+            signatory clears it.</span>)}
       </p>
 
       {can && (

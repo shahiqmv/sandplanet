@@ -479,6 +479,20 @@ def _rev_label(doc):
     return doc.current_revision.rev_label if doc.current_revision_id else ""
 
 
+def cleared_for_issue(t):
+    """Whether the offer's pack may leave the building as it prints.
+
+    The pack opened as a clean document at every stage, so the file a
+    signatory had not yet cleared was already one that could be sent to a
+    client (owner 2026-11-30). Until a signatory clears the revision the
+    pack is a draft for the approvers to read, and every page says so; the
+    clean document exists from clearance on."""
+    doc = t.document
+    rev = doc.current_revision
+    return rev is not None and (rev.issued_at is not None
+                                or doc.status == "CLEARED")
+
+
 def signoff(t):
     """Who reviewed and who approved the revision the offer prints.
 
@@ -1313,6 +1327,8 @@ def submission_context(t):
         "approved_by": names["approved_by"],
         # an approval not yet given says so; an issued offer prints as sent
         "signoff_pending": not names["issued"],
+        # not yet cleared by a signatory: every page is marked a draft
+        "not_for_issue": not cleared_for_issue(t),
         "issued_on": rev.issued_at if rev else None,
         "our_bill": t.submit_our_format,
     }

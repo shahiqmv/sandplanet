@@ -129,3 +129,48 @@ class SignoffTests(GateMixin, TestCase):
                                               approved_by="")
         # no "Pending" on a document that has already gone out
         self.assertEqual(self.names(), ("As Typed", "", False))
+
+    def pack(self):
+        self.client.force_authenticate(self.qs)
+        r = self.client.get(f"/api/v1/tenders/{self.t['id']}/submission.pdf")
+        self.assertEqual(r.status_code, 200)
+        from django.template.loader import render_to_string
+        ctx = svc.submission_context(self.tender())
+        html = render_to_string("pdf/tender_submission.html", ctx)
+        body = html[html.index("<body>"):]
+        return ("Not cleared for issue" in body, r["Content-Disposition"],
+                self.client.get(
+                    f"/api/v1/tenders/{self.t['id']}").data["pack_cleared"])
+
+    def test_the_pack_is_a_marked_draft_until_a_signatory_clears_it(self):
+        marked, name, cleared = self.pack()
+        self.assertTrue(marked)
+        self.assertIn("-R0-DRAFT.pdf", name)
+        self.assertFalse(cleared)
+        self.act(self.qs, "send-for-approval", {"value": "500"})
+        self.assertTrue(self.pack()[0])
+        self.act(self.director, "approve")
+        # reviewed by the Director is not cleared
+        marked, name, cleared = self.pack()
+        self.assertTrue(marked)
+        self.assertIn("DRAFT", name)
+        self.assertFalse(cleared)
+        self.act(self.sig, "approve")
+        marked, name, cleared = self.pack()
+        self.assertFalse(marked)
+        self.assertIn("-R0-submission.pdf", name)
+        self.assertTrue(cleared)
+        self.act(self.qs, "issue")
+        self.assertEqual(self.pack()[0], False)
+
+    def test_pulled_back_or_re_priced_it_is_a_draft_again(self):
+        self.clear(self.t["id"])
+        self.assertFalse(self.pack()[0])
+        self.act(self.sig, "return", {"comment": "One more look"})
+        self.assertTrue(self.pack()[0])
+        self.clear(self.t["id"])
+        self.act(self.qs, "issue")
+        self.act(self.qs, "revision", {"note": "Re-priced"})
+        marked, name, cleared = self.pack()
+        self.assertTrue(marked)
+        self.assertIn("-R1-DRAFT.pdf", name)

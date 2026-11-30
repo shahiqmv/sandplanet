@@ -115,6 +115,8 @@ def _row(t, full=False):
             "prepared_by": t.prepared_by,
             # from the approvals on record, not typed
             "signoff": svc.signoff(t),
+            # the pack is a marked draft until a signatory clears it
+            "pack_cleared": svc.cleared_for_issue(t),
             "cost_note": t.cost_note,
             "snapshot": svc.snapshot(t),
             "revisions": [_rev(r) for r in
@@ -480,8 +482,9 @@ def tender_submission_pdf(request, pk):
     """The pack that goes to the client: covering letter, priced summary, and
     the bill where we submit on our own form.
 
-    Available before issue too — the QS needs to read the letter before
-    sending it — but the reference and revision on it are the real ones.
+    Available before issue too — the QS and the approvers need to read it —
+    with the real reference and revision on it, but until a signatory has
+    cleared the offer every page is marked a draft, not for issue.
     """
     from .views_commercial import pdf_bytes
     if not svc.can_view(request.user):
@@ -501,8 +504,9 @@ def tender_submission_pdf(request, pk):
                         status=500)
     rev = t.document.current_revision.rev_label
     resp = HttpResponse(pdf, content_type="application/pdf")
+    kind = "DRAFT" if ctx["not_for_issue"] else "submission"
     resp["Content-Disposition"] = (
-        f'inline; filename="{t.document.ref}-{rev}-submission.pdf"')
+        f'inline; filename="{t.document.ref}-{rev}-{kind}.pdf"')
     return resp
 
 
