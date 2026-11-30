@@ -40,14 +40,15 @@ class SubmittalRegisterTests(TestCase):
 
     def test_one_call_returns_every_submittal_type(self):
         """The point of the endpoint: eight types, one request."""
-        for t in ("IR", "MAR", "SD", "MS", "MXD", "BBS", "TWD", "MOC", "ABD"):
+        from .submittals import TYPES
+        self.assertEqual(len(TYPES), 10)
+        for t in TYPES:
             self.assertEqual(self._create(t).status_code, 201, t)
         r = self._register()
         self.assertEqual(r.status_code, 200)
-        self.assertEqual(r.data["total"], 9)
+        self.assertEqual(r.data["total"], 10)
         self.assertEqual({d["doc_type"] for d in r.data["results"]},
-                         {"IR", "MAR", "SD", "MS", "MXD", "BBS", "TWD", "MOC",
-                          "ABD"})
+                         set(TYPES))
 
     def test_it_pages_instead_of_returning_everything(self):
         for _ in range(5):
@@ -167,7 +168,8 @@ class MockUpTests(TestCase):
         """The civil types shipped able to be raised but not approved: the
         PM gate still listed only MR/IR/MAR/SD/MS/PMR, so the Approve button
         the screen offered returned a 400 (found 2026-08-30)."""
-        for doc_type in ("SD", "MS", "MXD", "BBS", "TWD", "MOC", "ABD"):
+        for doc_type in ("SD", "MS", "MXD", "BBS", "TWD", "MOC", "ABD",
+                         "GS"):
             self.client.force_authenticate(self.se)
             r = self.client.post("/api/v1/documents", {
                 "doc_type": doc_type, "site_id": self.site.id,
@@ -232,3 +234,99 @@ class AsBuiltTests(TestCase):
         body = str(context["sections"])
         self.assertIn("Supersedes Drawing No.", body)
         self.assertIn("SD-DR-003", body)
+
+
+class GeneralSubmittalTests(TestCase):
+    """A document none of the other types name still leaves with a cover and
+    a reference.
+
+    Sites are told nothing goes to a client bare, and a truss weight
+    calculation did, because the register had no form for it (owner
+    2026-11-30)."""
+
+    def setUp(self):
+        self.site = Site.objects.create(code="GSX", name="General site",
+                                        status=Site.Status.ACTIVE)
+        self.se = make_user("se_gs", User.Role.SITE_ENGINEER, site=self.site)
+        self.pm = make_user("pm_gs", User.Role.PM, site=self.site)
+        self.project = Project.objects.create(
+            site=self.site, code="P1", title="Staff block", status="ACTIVE",
+            pm=self.pm)
+        self.client = APIClient()
+        self.client.force_authenticate(self.se)
+
+    def _raise(self, **payload):
+        r = self.client.post("/api/v1/documents", {
+            "doc_type": "GS", "site_id": self.site.id,
+            "project_id": self.project.id, "payload": payload},
+            format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        return Document.objects.get(ref=r.data["ref"])
+
+    def test_it_has_its_own_number_and_a_cover_naming_the_kind_of_document(self):
+        doc = self._raise(document_type="Weight calculation",
+                          document_title="Roof trusses, old and new design",
+                          document_no="CAL-ST-004",
+                          submitted_for="Review and comment",
+                          description="Truss weights under both designs.")
+        self.assertEqual(doc.ref, "GS-GSX-001")
+        template, context = _render_target(doc, doc.current_revision)
+        self.assertEqual(template, "qa_form.html")
+        # the kind is the user's own words, not a category we chose
+        self.assertEqual(context["form_title"],
+                         "SUBMITTAL — WEIGHT CALCULATION")
+        body = str(context["sections"])
+        for text in ("Roof trusses, old and new design", "CAL-ST-004",
+                     "Review and comment", "Truss weights under both designs.",
+                     "Supporting Calculations / Data"):
+            self.assertIn(text, body)
+
+    def test_with_no_kind_typed_it_is_a_general_submittal(self):
+        doc = self._raise(document_title="Site logistics proposal")
+        _, context = _render_target(doc, doc.current_revision)
+        self.assertEqual(context["form_title"], "GENERAL SUBMITTAL")
+
+    def test_it_goes_to_the_client_and_comes_back_like_any_submittal(self):
+        doc = self._raise(document_title="Pump selection",
+                          document_no="CAL-ME-002")
+        ref = doc.ref
+        self.assertEqual(self.client.post(
+            f"/api/v1/documents/{ref}/actions/submit").status_code, 200)
+        self.client.force_authenticate(self.pm)
+        self.assertEqual(self.client.post(
+            f"/api/v1/documents/{ref}/actions/approve").status_code, 200)
+        self.assertEqual(self.client.post(
+            f"/api/v1/documents/{ref}/actions/issue").status_code, 200)
+        r = self.client.post(
+            f"/api/v1/documents/{ref}/actions/record-result",
+            {"result": "REVISE_RESUBMIT", "comment": "Check the head loss",
+             "reviewed_by": "The Engineer"}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(Document.objects.get(ref=ref).status,
+                         "REVISE_RESUBMIT")
+        # the next revision keeps the number
+        r = self.client.post(f"/api/v1/documents/{ref}/revisions", {},
+                             format="json")
+        self.assertIn(r.status_code, (200, 201), r.data)
+        doc = Document.objects.get(ref=ref)
+        self.assertEqual((doc.status, doc.current_revision.rev_label),
+                         ("DRAFT", "R1"))
+
+    def test_the_register_and_the_client_list_it_by_its_title(self):
+        from . import client_report, submittals
+        doc = self._raise(document_title="Pump selection",
+                          document_no="CAL-ME-002")
+        r = self.client.get(f"/api/v1/registers/submittals?site={self.site.id}"
+                            "&types=GS&q=Pump")
+        self.assertEqual([d["ref"] for d in r.data["results"]], [doc.ref])
+        self.assertEqual(r.data["labels"]["GS"], "General Submittal")
+        Document.objects.filter(pk=doc.pk).update(status="ISSUED")
+        row = client_report.site_submittals(self.site)[0]
+        self.assertEqual((row["type_label"], row["group_label"], row["title"]),
+                         ("General Submittal", "General Submittals",
+                          "Pump selection (CAL-ME-002)"))
+        # every type the client can be sent has a heading and a subject
+        for t in submittals.TO_CLIENT:
+            self.assertIn(t, submittals.PLURAL)
+        self.assertEqual(submittals.subject("MXD", {"element": "Raft slab"}),
+                         "Raft slab")

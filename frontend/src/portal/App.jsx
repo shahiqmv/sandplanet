@@ -805,11 +805,20 @@ function ProcurementPage({ site, onBack }) {
   );
 }
 
-const SUBMITTAL_GROUPS = [
-  ["MAR", "Material Approvals"],
-  ["SD", "Shop Drawings"],
-  ["MS", "Method Statements"],
-];
+// One heading per type that has something issued, in the order the server
+// lists them. This was a fixed list of three, so a mix design, a temporary
+// works design, a mock-up or an as-built issued to the client never showed.
+function submittalGroups(list) {
+  const seen = [];
+  list.forEach((s) => {
+    if (!seen.some(([t]) => t === s.type)) {
+      seen.push([s.type, s.group_label || s.type_label || s.type]);
+    }
+  });
+  const order = ["MAR", "SD", "MS"];
+  const rank = (t) => (order.includes(t) ? order.indexOf(t) : order.length);
+  return seen.sort((a, b) => rank(a[0]) - rank(b[0]));
+}
 
 function SubmittalsView({ submittals, onBack }) {
   const list = submittals || [];
@@ -823,14 +832,14 @@ function SubmittalsView({ submittals, onBack }) {
             <div className="rpt-kind">Submittals</div>
             <h1>For your review</h1>
             <div className="proj-sub" style={{ marginTop: 6 }}>
-              Material approvals, shop drawings &amp; method statements issued
-              to you</div>
+              Material approvals, drawings, method statements and other
+              documents issued to you</div>
           </div>
         </div>
       </div>
       {!list.length && <div className="card">
         <p className="muted">No submittals issued yet.</p></div>}
-      {SUBMITTAL_GROUPS.map(([type, title]) => {
+      {submittalGroups(list).map(([type, title]) => {
         const rows = list.filter((s) => s.type === type);
         if (!rows.length) return null;
         return (

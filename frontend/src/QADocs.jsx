@@ -13,6 +13,7 @@ export const QA_LABELS = {
   TWD: "Temporary Works Design",
   MOC: "Sample / Mock-up Approval",
   ABD: "As-Built Drawing Submittal",
+  GS: "General Submittal",
   TWS: "Tomorrow Work Schedule",
 };
 
@@ -164,9 +165,37 @@ const MOC_FIELDS = [
   ["remarks", "Remarks", "textarea"],
 ];
 
+// Anything the other types do not name — a calculation, a comparison, a
+// technical report — sent for the client's comment or approval, so that it
+// too leaves with a cover and a reference (owner 2026-11-30). The kind of
+// document is typed (the list only suggests), so a new kind of document
+// never needs a new type of submittal.
+const GS_FIELDS = [
+  ["attention_to", "Attention To", "text"],
+  ["document_type", "Type of Document (pick or type your own)", "suggest",
+   ["Calculation", "Weight calculation", "Design calculation",
+    "Technical report", "Design proposal", "Comparison / study",
+    "Specification / data sheet", "Schedule / programme",
+    "Survey / test report", "Certificate"]],
+  ["document_title", "Document Title", "text"],
+  ["document_no", "Document No.", "text"],
+  ["document_rev", "Document Revision", "text"],
+  ["discipline", "Discipline / Trade", "select",
+   ["Civil", "Structural", "Architectural", "MEP", "Finishes", "Marine",
+    "Other"]],
+  ["reference", "Drawing / BOQ / Spec Reference", "text"],
+  ["element", "Element / Area", "text"],
+  ["submitted_for", "Submitted For", "select",
+   ["Approval", "Review and comment", "Information"]],
+  ["description", "What is submitted, and what the reviewer is asked",
+   "textarea"],
+  ["remarks", "Remarks", "textarea"],
+];
+
 const FIELDS_BY_TYPE = { MAR: MAR_FIELDS, SD: SD_FIELDS, MS: MS_FIELDS,
                          MXD: MXD_FIELDS, BBS: BBS_FIELDS,
-                         TWD: TWD_FIELDS, MOC: MOC_FIELDS, ABD: ABD_FIELDS };
+                         TWD: TWD_FIELDS, MOC: MOC_FIELDS, ABD: ABD_FIELDS,
+                         GS: GS_FIELDS };
 
 // Per-type attachment slots (files uploaded here are compiled into the PDF).
 const ENCLOSURES_BY_TYPE = {
@@ -191,6 +220,9 @@ const ENCLOSURES_BY_TYPE = {
   ABD: [["as_built_drawing", "As-built drawing"],
         ["survey_data", "Survey / measurement data"],
         ["redline_markup", "Red-line markup"]],
+  GS: [["document", "Document"],
+       ["supporting_data", "Supporting calculations / data"],
+       ["reference_drawings", "Reference drawings"]],
   TWD: [["design_drawings", "Design drawings"],
         ["calculations", "Calculations"],
         ["check_certificate", "Design check certificate"],
@@ -202,7 +234,7 @@ const ENCLOSURES_BY_TYPE = {
 // Hand-copying it there is what left MXD/BBS/TWD/MOC opening as line
 // documents (owner 2026-08-30).
 export const SUBMITTAL_TYPES = ["MAR", "SD", "MS", "MXD", "BBS", "TWD",
-                                "MOC", "ABD"];
+                                "MOC", "ABD", "GS"];
 
 const RESULT_OPTIONS = {
   IR: [["APPROVED", "Approved"],
@@ -213,14 +245,11 @@ const RESULT_OPTIONS = {
         ["REVISE_RESUBMIT", "Revise & resubmit"],
         ["REJECTED", "Rejected"]],
 };
-RESULT_OPTIONS.SD = RESULT_OPTIONS.MAR;
-RESULT_OPTIONS.MS = RESULT_OPTIONS.MAR;
-// The civil submittals take the same four results as a material approval:
-// approved, approved with comments, revise & resubmit, rejected.
-RESULT_OPTIONS.MXD = RESULT_OPTIONS.MAR;
-RESULT_OPTIONS.BBS = RESULT_OPTIONS.MAR;
-RESULT_OPTIONS.TWD = RESULT_OPTIONS.MAR;
-RESULT_OPTIONS.MOC = RESULT_OPTIONS.MAR;
+// Every submittal issued to the client takes the same four results as a
+// material approval. Taken from the family list, not listed by hand: the
+// as-built type was added to the list and not here, so recording a result
+// on an as-built had no options to offer and the screen failed.
+SUBMITTAL_TYPES.forEach((t) => { RESULT_OPTIONS[t] = RESULT_OPTIONS.MAR; });
 
 const SITE_TEAM = ["SITE_ENGINEER", "SITE_ADMIN", "PM", "DIRECTOR", "ADMIN"];
 
@@ -241,6 +270,18 @@ function Field({ def, value, onChange }) {
         <textarea value={value || ""} rows={3}
                   onChange={(e) => onChange(e.target.value)}
                   style={{ ...inputStyle, resize: "vertical" }} />
+      </label>
+    );
+  }
+  if (kind === "suggest") {
+    // free text with suggestions: the list helps, it does not limit
+    return (
+      <label style={{ fontSize: 13 }}>{label}
+        <input value={value || ""} list={`qa-suggest-${key}`}
+               onChange={(e) => onChange(e.target.value)} style={inputStyle} />
+        <datalist id={`qa-suggest-${key}`}>
+          {options.map((o) => <option key={o} value={o} />)}
+        </datalist>
       </label>
     );
   }

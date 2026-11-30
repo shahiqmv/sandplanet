@@ -15,8 +15,6 @@ from .models import Document, ManpowerCategory
 SUBMITTAL_TYPES = submittals.TO_CLIENT
 SUBMITTAL_STATES = ("ISSUED", "APPROVED", "APPROVED_WITH_COMMENTS",
                      "REVISE_RESUBMIT", "REJECTED")
-_SUBMITTAL_LABEL = {"MAR": "Material Approval", "SD": "Shop Drawing",
-                    "MS": "Method Statement"}
 _SUBMITTAL_STATUS = {
     "ISSUED": ("Issued — under review", "info"),
     "APPROVED": ("Approved", "ok"),
@@ -24,15 +22,6 @@ _SUBMITTAL_STATUS = {
     "REVISE_RESUBMIT": ("Revise & resubmit", "warn"),
     "REJECTED": ("Rejected", "bad"),
 }
-
-
-def _submittal_title(doc_type, payload):
-    if doc_type == "SD":
-        title, no = payload.get("drawing_title", ""), payload.get("drawing_no", "")
-        return f"{title} ({no})" if no else title
-    if doc_type == "MS":
-        return payload.get("statement_title", "")
-    return payload.get("material_description", "")
 
 
 def site_submittals(site):
@@ -52,8 +41,10 @@ def site_submittals(site):
         label, tone = _SUBMITTAL_STATUS.get(d.status, (d.status, "info"))
         out.append({
             "id": d.id, "ref": d.ref, "type": d.doc_type,
-            "type_label": _SUBMITTAL_LABEL.get(d.doc_type, d.doc_type),
-            "title": _submittal_title(d.doc_type, payload),
+            "type_label": submittals.LABELS.get(d.doc_type, d.doc_type),
+            # the heading its type is listed under on the portal
+            "group_label": submittals.PLURAL.get(d.doc_type, d.doc_type),
+            "title": submittals.subject(d.doc_type, payload),
             "revision": (d.current_revision.rev_label
                          if d.current_revision_id else ""),
             "status_label": label, "status_tone": tone,

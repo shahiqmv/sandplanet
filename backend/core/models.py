@@ -460,6 +460,7 @@ class Document(models.Model):
         TWD = "TWD"  # temporary works design (formwork, falsework, shoring)
         MOC = "MOC"  # sample / mock-up approval — the agreed benchmark
         ABD = "ABD"  # as-built (record) drawing — reviewed like an SD
+        GS = "GS"    # general submittal — any other document for the client
 
     # Per-type state machines (spec §7.1). Void is a flag, not a state.
     TRANSITIONS = {
@@ -556,6 +557,13 @@ class Document(models.Model):
                        "REVISE_RESUBMIT", "REJECTED"},
         },
         "ABD": {
+            "DRAFT": {"SUBMITTED"},
+            "SUBMITTED": {"PM_APPROVED", "DRAFT"},
+            "PM_APPROVED": {"ISSUED"},
+            "ISSUED": {"APPROVED", "APPROVED_WITH_COMMENTS",
+                       "REVISE_RESUBMIT", "REJECTED"},
+        },
+        "GS": {
             "DRAFT": {"SUBMITTED"},
             "SUBMITTED": {"PM_APPROVED", "DRAFT"},
             "PM_APPROVED": {"ISSUED"},

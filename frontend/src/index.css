@@ -522,3 +522,7 @@ main tbody tr:hover > td {
   .sidenav { display: none; }             /* the phone drawer takes over */
   .navmode-btn { display: none; }
 }
+
+/* The "New submittal" list on the submittals register. */
+.submittal-pick:hover,
+.submittal-pick:focus-visible { background: var(--sky-soft) !important; outline: none; }

@@ -258,6 +258,63 @@ def abd_context(document, revision):
     }
 
 
+def gs_context(document, revision):
+    """General submittal — the cover for a document none of the other types
+    name: a calculation, a comparison, a technical report.
+
+    What matters on it is what the document IS (the kind is typed, so it
+    prints "Weight calculation" rather than a category we guessed), what it
+    relates to, and what the reviewer is being asked for — approval, comment
+    or only information (owner 2026-11-30)."""
+    payload = revision.payload or {}
+    approvals = list(document.approvals.select_related("actor"))
+    enclosures = payload.get("enclosures") or {}
+    sections = [
+        {"kind": "kv", "title": "1. Document Details", "rows": [
+            ["Type of Document", payload.get("document_type", ""),
+             "Submitted For", payload.get("submitted_for", "")],
+            ["Document Title", payload.get("document_title", ""),
+             "Document No.", payload.get("document_no", "")],
+            ["Document Revision", payload.get("document_rev", ""),
+             "Discipline / Trade", payload.get("discipline", "")],
+            ["Drawing / BOQ / Spec Reference", payload.get("reference", ""),
+             "Element / Area", payload.get("element", "")],
+        ]},
+        {"kind": "text", "title": "2. Description",
+         "text": payload.get("description", "")},
+        {"kind": "enclosures", "title": "3. Attachments",
+         "items": [(name, bool(enclosures.get(key))) for name, key in [
+             ("Document", "document"),
+             ("Supporting Calculations / Data", "supporting_data"),
+             ("Reference Drawings", "reference_drawings")]]},
+    ]
+    if payload.get("remarks"):
+        sections.append({"kind": "text", "title": "Remarks",
+                         "text": payload.get("remarks", "")})
+    sections += _result_section(payload, "4. Client / Consultant Review")
+    kind = (payload.get("document_type") or "").strip()
+    return {
+        "doc": document, "rev": revision, "site": document.site,
+        "logo_src": _logo_src(), "co": company_info(),
+        "form_title": (f"SUBMITTAL — {kind.upper()}" if kind
+                       else "GENERAL SUBMITTAL"),
+        "form_subline": f"Form No: FRM-PRJ-GS  |  Rev: {revision.rev_label}",
+        "header_rows": [
+            ["Attention To", payload.get("attention_to", ""),
+             "Revision", revision.rev_label],
+        ],
+        "sections": sections,
+        "sig_blocks": [
+            {"title": "Submitted By — Site Engineer / QS",
+             "stamp": _stamp_for(approvals, "SUBMIT")},
+            {"title": "Approved By — Project Manager",
+             "stamp": _stamp_for(approvals, "APPROVE")},
+            {"title": "Reviewed By — Client / Consultant",
+             "text": _client_by(payload)},
+        ],
+    }
+
+
 def ms_context(document, revision):
     """Method Statement submittal — same transmittal form as the MAR; the
     prepared method-statement PDF rides along as the enclosure."""
