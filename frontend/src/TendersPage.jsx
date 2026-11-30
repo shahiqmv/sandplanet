@@ -1471,9 +1471,11 @@ function Proposal({ t, can, busy, save }) {
     client_provides: t.client_provides || "",
     exclusions: t.exclusions || "", variations: t.variations || "",
     warranty_terms: t.warranty_terms || "",
-    prepared_by: t.prepared_by || "", reviewed_by: t.reviewed_by || "",
-    approved_by: t.approved_by || "",
+    prepared_by: t.prepared_by || "",
   });
+  // Reviewed by and Approved by are not typed: they are the Director who
+  // reviewed this price and the signatory who cleared it.
+  const so = t.signoff || {};
   // The currency and the rate are part of the price: they change while the
   // offer is being priced, not once it has gone up for approval.
   const [kind, setKind] = useState(KIND_OF(t));
@@ -1712,14 +1714,23 @@ function Proposal({ t, can, busy, save }) {
       </div>
 
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-        {[["prepared_by", "Prepared by (QS)"], ["reviewed_by", "Reviewed by"],
+        <label style={{ flex: "1 1 170px" }}>
+          <span style={lab}>Prepared by (QS)</span>
+          <input value={f.prepared_by} onChange={set("prepared_by")}
+                 disabled={!can} style={{ ...inputStyle, width: "100%" }} />
+        </label>
+        {[["reviewed_by", "Reviewed by"],
           ["approved_by", "Approved by"]].map(([k, label]) => (
           <label key={k} style={{ flex: "1 1 170px" }}>
             <span style={lab}>{label}</span>
-            <input value={f[k]} onChange={set(k)} disabled={!can}
-                   style={{ ...inputStyle, width: "100%" }} />
+            <input value={so[k] || (so.issued ? "" : "Pending")} readOnly
+                   disabled style={{ ...inputStyle, width: "100%" }} />
           </label>))}
       </div>
+      <p style={{ fontSize: 12, color: "var(--muted)", margin: "-4px 0 0" }}>
+        Reviewed by and Approved by print from the approvals themselves: the
+        Director who reviewed this price and the signatory who cleared it.
+        Until then the cover says Pending.</p>
 
       {can && (
         <div>

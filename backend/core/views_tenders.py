@@ -112,8 +112,9 @@ def _row(t, full=False):
                 {"label": i.label, "amount": i.amount}
                 for i in t.provisional_items.all()],
             "gst_percent": t.gst_percent,
-            "prepared_by": t.prepared_by, "reviewed_by": t.reviewed_by,
-            "approved_by": t.approved_by,
+            "prepared_by": t.prepared_by,
+            # from the approvals on record, not typed
+            "signoff": svc.signoff(t),
             "cost_note": t.cost_note,
             "snapshot": svc.snapshot(t),
             "revisions": [_rev(r) for r in

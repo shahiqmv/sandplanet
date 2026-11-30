@@ -169,9 +169,10 @@ def edit_tender(t, data, actor):
     if msg:
         return msg
     # What the commercial proposal prints.
+    # "Reviewed by" and "Approved by" are not typed: the cover takes them
+    # from the approvals themselves (signoff, below).
     for f in ("doc_ref", "payment_terms", "client_provides", "exclusions",
-              "variations", "warranty_terms", "prepared_by", "reviewed_by",
-              "approved_by"):
+              "variations", "warranty_terms", "prepared_by"):
         if f in data:
             setattr(t, f, data.get(f) or "")
     for f in ("validity_days", "duration_days"):
@@ -447,7 +448,7 @@ def approve(t, actor):
     doc.save(update_fields=["status"])
     _tell(doc, actor)
     audit("tender", t.id, event, actor=actor,
-          detail={"ref": doc.ref,
+          detail={"ref": doc.ref, "rev": _rev_label(doc),
                   "value": str(t.value_submitted or ""),
                   "currency": t.currency})
     return None
@@ -469,8 +470,62 @@ def return_for_rework(t, data, actor):
     doc.status = "DRAFT"
     doc.save(update_fields=["status"])
     audit("tender", t.id, "TENDER_RETURNED", actor=actor,
-          detail={"ref": doc.ref, "reason": reason[:300]})
+          detail={"ref": doc.ref, "rev": _rev_label(doc),
+                  "reason": reason[:300]})
     return None
+
+
+def _rev_label(doc):
+    return doc.current_revision.rev_label if doc.current_revision_id else ""
+
+
+def signoff(t):
+    """Who reviewed and who approved the revision the offer prints.
+
+    The cover printed two names the QS typed on the offer form, so an offer
+    still waiting for a signatory already said "Approved by" with a
+    signatory's name under it (owner 2026-11-30). The names are
+    now the approvals themselves: the Director who reviewed this price and
+    the signatory who cleared it, read from the trail of this revision since
+    it was last sent up. A step not yet taken has no name — the cover prints
+    "Pending". Sent back for rework, or a further revision opened, and both
+    are pending again.
+
+    Once issued, the names are kept on the revision as they went out. An
+    offer issued before that prints what its cover carried then — the typed
+    names — because the document the client holds does not change.
+
+    Returns {"reviewed_by", "approved_by", "issued"}; a name is "" where
+    there is none."""
+    from .models import AuditLog
+    doc = t.document
+    rev = doc.current_revision
+    out = {"reviewed_by": "", "approved_by": "", "issued": False}
+    if rev is None:
+        return out
+    if rev.issued_at is not None:
+        kept = (rev.payload or {}).get("signoff")
+        if kept is None:
+            kept = {"reviewed_by": t.reviewed_by,
+                    "approved_by": t.approved_by}
+        return {"reviewed_by": kept.get("reviewed_by") or "",
+                "approved_by": kept.get("approved_by") or "",
+                "issued": True}
+    rows = AuditLog.objects.filter(entity="tender", entity_id=t.id)
+    sent = (rows.filter(event="TENDER_SENT_FOR_APPROVAL",
+                        detail__rev=rev.rev_label).order_by("-id").first())
+    if sent is None:
+        return out
+    since = rows.filter(id__gt=sent.id)
+    if since.filter(event="TENDER_RETURNED").exists():
+        return out
+    for key, event in (("reviewed_by", "TENDER_PD_APPROVED"),
+                       ("approved_by", "TENDER_CLEARED")):
+        row = (since.filter(event=event).select_related("actor")
+               .order_by("-id").first())
+        if row is not None and row.actor_id:
+            out[key] = row.actor.full_name or row.actor.username
+    return out
 
 
 @transaction.atomic
@@ -507,8 +562,13 @@ def issue_revision(t, data, actor):
     if not t.value_submitted:
         return "This offer has no approved value on it."
     from django.utils import timezone
+    # Who reviewed and approved it goes on the revision with the value, read
+    # before the revision is stamped issued.
+    names = signoff(t)
     rev.issued_at = timezone.now()
-    rev.payload = {**(rev.payload or {}), "value": str(t.value_submitted)}
+    rev.payload = {**(rev.payload or {}), "value": str(t.value_submitted),
+                   "signoff": {"reviewed_by": names["reviewed_by"],
+                               "approved_by": names["approved_by"]}}
     rev.save(update_fields=["issued_at", "payload"])
     t.submitted_at = rev.issued_at
     t.save(update_fields=["submitted_at"])
@@ -1172,6 +1232,7 @@ def submission_context(t):
     def fdate(d):
         return d.strftime("%d %B %Y") if d else ""
 
+    names = signoff(t)
     terms = [
         ("Offer validity", f"{t.validity_days} days from the date of issue"),
         ("Project duration",
@@ -1248,8 +1309,10 @@ def submission_context(t):
         "prepared_by": (t.prepared_by
                         or (t.assigned_to.full_name if t.assigned_to_id
                             else "")),
-        "reviewed_by": t.reviewed_by,
-        "approved_by": t.approved_by,
+        "reviewed_by": names["reviewed_by"],
+        "approved_by": names["approved_by"],
+        # an approval not yet given says so; an issued offer prints as sent
+        "signoff_pending": not names["issued"],
         "issued_on": rev.issued_at if rev else None,
         "our_bill": t.submit_our_format,
     }

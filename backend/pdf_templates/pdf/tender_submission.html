@@ -39,6 +39,7 @@
                   padding: 4pt 6pt; }
   table.sign td { padding: 5pt 6pt 16pt 6pt; font-size: 9.5pt;
                   text-align: center; border-top: 1pt solid #EAF1F6; }
+  table.sign td .pend { color: #8A97A3; font-style: italic; }
   .tagline { font-family: "Barlow Condensed", "Arial Narrow", Helvetica, sans-serif;
              font-weight: 700; font-size: 10pt; letter-spacing: 2.4pt;
              text-transform: uppercase; color: {% brand "primary" %}; margin-top: 40pt; }
@@ -128,8 +129,10 @@
 
   <table class="sign">
     <tr><th>Prepared by (QS)</th><th>Reviewed by</th><th>Approved by</th></tr>
-    <tr><td>{{ prepared_by }}</td><td>{{ reviewed_by }}</td>
-        <td>{{ approved_by }}</td></tr>
+    {# The names are the approvals on record; one not yet given says so. #}
+    <tr><td>{{ prepared_by }}</td>
+        <td>{% if reviewed_by %}{{ reviewed_by }}{% elif signoff_pending %}<span class="pend">Pending</span>{% endif %}</td>
+        <td>{% if approved_by %}{{ approved_by }}{% elif signoff_pending %}<span class="pend">Pending</span>{% endif %}</td></tr>
   </table>
 
   <div class="tagline">{{ co.tagline|default:"We go above and beyond on every job, period." }}</div>
