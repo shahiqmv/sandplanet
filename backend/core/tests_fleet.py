@@ -152,6 +152,9 @@ class RentalBase(FleetBase):
         super().setUp()
         self.cust = Customer.objects.create(name="Reef Constructions", default_currency="MVR",
                                             tin="1100200GST001")
+        # a company registered for GST: its agreements start with GST charged
+        CompanyParameter.objects.update_or_create(
+            key="company_tin", defaults={"value": "1000001GST501"})
         self.ex = Vehicle.objects.get(id=self.add(reg_no="P 9921", fleet_no="EX-01").data["id"])
         self.tp = Vehicle.objects.get(id=self.add(reg_no="P 4410", fleet_no="TP-02",
                                                   vehicle_class="Tipper", rate_daily="2200").data["id"])
@@ -300,13 +303,13 @@ from .models import RentalInvoice, RentalReceipt  # noqa: E402
 
 
 class InvoiceBase(RentalBase):
-    def billed_setup(self):
+    def billed_setup(self, mobilisation="5000"):
         """An active agreement with a week of approved days on the excavator
         (5 worked + 1 standby billable, 1 breakdown not) and two unapproved."""
         self.cust.tin = "1100200GST001"
         self.cust.credit_days = 30
         self.cust.save()
-        a = self.activate(self.with_vehicles(self.agreement(mobilisation_charge="5000")))
+        a = self.activate(self.with_vehicles(self.agreement(mobilisation_charge=mobilisation)))
         ex = next(v for v in a["vehicles"] if v["fleet_no"] == "EX-01")
         tp = next(v for v in a["vehicles"] if v["fleet_no"] == "TP-02")
         rows = [{"line": ex["id"], "date": f"2026-09-0{d}", "state": s} for d, s in
@@ -372,6 +375,139 @@ class RentalInvoiceTests(InvoiceBase):
         r = self.client.get(f"/api/v1/fleet/agreements/{a['id']}/invoices?from=2026-09-01&to=2026-09-30")
         self.assertEqual(r.data["preview"]["days"], 8)
 
+    def test_mobilisation_rides_on_the_first_invoice_without_being_asked_for(self):
+        a = self.billed_setup()
+        r = self.client.post(f"/api/v1/fleet/agreements/{a['id']}/invoices",
+                             {"from": "2026-09-01", "to": "2026-09-03",
+                              "include_mobilisation": False}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual([(c["kind"], c["amount"]) for c in r.data["charges"]],
+                         [("MOB", "5000.00")])
+        # the second invoice does not carry it again
+        r2 = self.client.post(f"/api/v1/fleet/agreements/{a['id']}/invoices",
+                              {"from": "2026-09-04", "to": "2026-09-30"}, format="json")
+        self.assertEqual(r2.data["charges"], [])
+        # the first is voided: the next one raised is the first again
+        self.client.post(f"/api/v1/fleet/invoices/{r.data['id']}",
+                         {"action": "void", "reason": "wrong period"}, format="json")
+        r3 = self.client.post(f"/api/v1/fleet/agreements/{a['id']}/invoices",
+                              {"from": "2026-09-01", "to": "2026-09-03"}, format="json")
+        self.assertEqual([c["kind"] for c in r3.data["charges"]], ["MOB"])
+
+    def test_charges_are_set_on_a_running_hire_by_the_manager_until_invoiced(self):
+        a = self.billed_setup()
+        url = f"/api/v1/fleet/agreements/{a['id']}"
+        # an active agreement still refuses its header
+        r = self.client.patch(url, {"title": "Another job"}, format="json")
+        self.assertEqual(r.status_code, 400)
+        # the rental user sends the whole form back unchanged: nothing to refuse
+        self.login(self.rental)
+        r = self.client.patch(url, {"mobilisation_charge": "5000", "demobilisation_charge": "0",
+                                    "charge_gst": True, "notes": "gate pass with the rep"},
+                              format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        # but changing a charge is the manager's
+        r = self.client.patch(url, {"demobilisation_charge": "4000"}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Rental Manager", r.data["detail"])
+        self.login(self.rm)
+        r = self.client.patch(url, {"demobilisation_charge": "4000"}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(r.data["demobilisation_charge"], "4000.00")
+        self.assertFalse(r.data["mobilisation_billed"])
+        # once invoiced, the mobilisation is no longer the agreement's to change
+        self.client.post(f"{url}/invoices", {"from": "2026-09-01", "to": "2026-09-30"}, format="json")
+        r = self.client.patch(url, {"mobilisation_charge": "6000"}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("already been invoiced", r.data["mobilisation_charge"])
+        self.assertTrue(self.client.get(url).data["mobilisation_billed"])
+
+    def test_demobilisation_is_on_the_last_invoice_of_the_hire(self):
+        a = self.billed_setup()
+        url = f"/api/v1/fleet/agreements/{a['id']}"
+        self.client.patch(url, {"demobilisation_charge": "4000"}, format="json")
+        # the hire is running: an invoice is not the last
+        pv = self.client.get(f"{url}/invoices?from=2026-09-01&to=2026-09-03").data["preview"]
+        self.assertEqual(pv["demobilisation"], "4000.00")
+        self.assertFalse(pv["final"])
+        r = self.client.post(f"{url}/invoices", {"from": "2026-09-01", "to": "2026-09-03"}, format="json")
+        self.assertEqual([c["kind"] for c in r.data["charges"]], ["MOB"])
+        # the hire ends; days are still to be billed, so the hire's
+        # demobilisation is still to come and the agreement says so
+        r = self.client.post(f"{url}/action", {"action": "complete"}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertTrue(self.client.get(url).data["demobilisation_due"])
+        pv = self.client.get(f"{url}/invoices?from=2026-09-04&to=2026-09-05").data["preview"]
+        self.assertFalse(pv["final"])                      # 6 and 7 Sept remain
+        pv = self.client.get(f"{url}/invoices?from=2026-09-04&to=2026-09-30").data["preview"]
+        self.assertTrue(pv["final"])
+        # raised with nothing said, the closing invoice carries it
+        r = self.client.post(f"{url}/invoices", {"from": "2026-09-04", "to": "2026-09-30"}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual([(c["kind"], c["amount"]) for c in r.data["charges"]], [("DEMOB", "4000.00")])
+        self.assertFalse(self.client.get(url).data["demobilisation_due"])
+
+    def test_the_rental_team_can_say_an_invoice_is_the_final_one(self):
+        a = self.billed_setup()
+        url = f"/api/v1/fleet/agreements/{a['id']}"
+        self.client.patch(url, {"demobilisation_charge": "4000"}, format="json")
+        r = self.client.post(f"{url}/invoices", {"from": "2026-09-01", "to": "2026-09-30",
+                                                 "final": True}, format="json")
+        self.assertEqual([c["kind"] for c in r.data["charges"]], ["MOB", "DEMOB"])
+        self.assertEqual(r.data["subtotal"], "40000.00")       # 31,000 + 5,000 + 4,000
+
+    def test_gst_is_the_agreements_to_say(self):
+        # a company not registered for GST: its TIN is not a GST TIN
+        CompanyParameter.objects.update_or_create(key="company_tin", defaults={"value": "1184934"})
+        a = self.billed_setup()
+        url = f"/api/v1/fleet/agreements/{a['id']}"
+        d = self.client.get(url).data
+        self.assertFalse(d["charge_gst"])
+        self.assertFalse(d["company_gst_registered"])
+        self.cust.tin = ""                                   # and its customer has no TIN at all
+        self.cust.save()
+        pv = self.client.get(f"{url}/invoices?from=2026-09-01&to=2026-09-03").data["preview"]
+        self.assertEqual(pv["gst_percent"], "0")
+        r = self.client.post(f"{url}/invoices", {"from": "2026-09-01", "to": "2026-09-03"}, format="json")
+        inv = r.data
+        self.assertEqual((inv["subtotal"], inv["gst"], inv["total"]),
+                         ("22500.00", "0.00", "22500.00"))     # 3×4,500 + 2×2,000 + mobilisation
+        # no GST, so no tax invoice and no TIN to ask for
+        r = self.client.post(f"/api/v1/fleet/invoices/{inv['id']}", {"action": "issue"}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertFalse(CostPosting.objects.filter(cost_head__code="RNT_OUTPUT_GST").exists())
+        from . import rental
+        from .models import RentalInvoice
+        ctx = rental.invoice_context(RentalInvoice.objects.get(pk=inv["id"]))
+        self.assertFalse(ctx["tax"])
+        from django.template.loader import render_to_string
+        html = render_to_string("pdf/rental_tax_invoice.html", ctx)
+        self.assertNotIn("TAX <strong>INVOICE", html)
+        self.assertIn("No GST is charged on this invoice.", html)
+        # the company registers part-way through: the manager turns GST on
+        # for the invoices still to come, and the one issued keeps its figures
+        self.login(self.rental)
+        r = self.client.patch(url, {"charge_gst": True}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.login(self.rm)
+        r = self.client.patch(url, {"charge_gst": True}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        r = self.client.post(f"{url}/invoices", {"from": "2026-09-04", "to": "2026-09-30"}, format="json")
+        self.assertEqual((r.data["subtotal"], r.data["gst"]), ("13500.00", "1080.00"))
+        self.assertEqual(self.client.get(f"/api/v1/fleet/invoices/{inv['id']}").data["gst"], "0.00")
+
+    def test_a_new_agreement_starts_from_the_companys_standing_and_can_say_otherwise(self):
+        self.assertTrue(self.agreement()["charge_gst"])       # the company holds a GST TIN
+        self.assertFalse(self.agreement(charge_gst=False)["charge_gst"])
+        self.cust.gst_exempt = True
+        self.cust.save()
+        self.assertFalse(self.agreement()["charge_gst"])
+        CompanyParameter.objects.update_or_create(key="company_tin", defaults={"value": "1184934"})
+        self.cust.gst_exempt = False
+        self.cust.save()
+        self.assertFalse(self.agreement()["charge_gst"])
+        self.assertTrue(self.agreement(charge_gst=True)["charge_gst"])
+
     def test_gst_exempt_customer_and_no_tin_guard(self):
         a = self.billed_setup()
         self.cust.tin = ""
@@ -386,7 +522,7 @@ class RentalInvoiceTests(InvoiceBase):
 
 class RentalReceiptTests(InvoiceBase):
     def issued(self):
-        a = self.billed_setup()
+        a = self.billed_setup(mobilisation="0")       # the days alone
         inv = self.client.post(f"/api/v1/fleet/agreements/{a['id']}/invoices",
                                {"from": "2026-09-01", "to": "2026-09-30"}, format="json").data
         self.client.post(f"/api/v1/fleet/invoices/{inv['id']}", {"action": "issue"}, format="json")

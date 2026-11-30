@@ -104,6 +104,7 @@
     {% if mob_f %}<tr><td colspan="4">Mobilisation to site</td><td class="n">{{ mob_f }}</td></tr>{% endif %}
     {% if demob_f %}<tr><td colspan="4">Demobilisation from site</td><td class="n">{{ demob_f }}</td></tr>{% endif %}
     {% if deposit_f %}<tr><td colspan="4">Security deposit (refundable on return of the vehicles in good order)</td><td class="n">{{ deposit_f }}</td></tr>{% endif %}
+    <tr><td colspan="5">{% if gst_pct %}GST at {{ gst_pct|floatformat:"-2" }}% is added to all rates and charges above.{% else %}No GST is charged on this hire.{% endif %}</td></tr>
   </tbody>
 </table>
 

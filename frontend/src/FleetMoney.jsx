@@ -19,14 +19,17 @@ export function AgreementInvoices({ a }) {
   const [from, setFrom] = useState(iso(new Date(today.getFullYear(), today.getMonth(), 1)));
   const [to, setTo] = useState(iso(today));
   const [data, setData] = useState(null);
-  const [opts, setOpts] = useState({ include_mobilisation: true, include_demobilisation: false, invoice_date: iso(today) });
+  // `final` is the Rental team's say that this is the hire's last invoice,
+  // which carries the demobilisation; unset, it follows what the preview
+  // works out (the hire has ended and nothing else is left to bill).
+  const [opts, setOpts] = useState({ final: null, invoice_date: iso(today) });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const load = () => api(`/fleet/agreements/${a.id}/invoices?from=${from}&to=${to}`).then(setData).catch((e) => setError(e.message));
   useEffect(() => { load(); /* eslint-disable-line react-hooks/exhaustive-deps */ }, [a.id, from, to]);
   async function raise_() {
     setBusy(true); setError(null);
-    try { await api(`/fleet/agreements/${a.id}/invoices`, { method: "POST", body: { from, to, ...opts } }); await load(); }
+    try { await api(`/fleet/agreements/${a.id}/invoices`, { method: "POST", body: { from, to, invoice_date: opts.invoice_date, final: isFinal } }); setOpts((o) => ({ ...o, final: null })); await load(); }
     catch (e) { setError(e.message); } finally { setBusy(false); }
   }
   async function act(inv, action) {
@@ -37,6 +40,9 @@ export function AgreementInvoices({ a }) {
   }
   if (!data) return error ? <p style={{ color: "var(--red-fg)" }}>{error}</p> : null;
   const pv = data.preview;
+  const isFinal = !!pv && !!pv.demobilisation && (opts.final ?? pv.final);
+  const extras = pv ? (pv.mobilisation ? Number(pv.mobilisation) : 0) + (isFinal ? Number(pv.demobilisation) : 0) : 0;
+  const gstPct = pv ? Number(pv.gst_percent) : 0;
   return (
     <div style={{ ...card, marginTop: 12 }}>
       <h3 style={{ marginTop: 0 }}>Invoices</h3>
@@ -80,10 +86,10 @@ export function AgreementInvoices({ a }) {
                 </>
               )}
               <div style={{ display: "flex", gap: 14, alignItems: "center", marginTop: 6, flexWrap: "wrap" }}>
-                {pv.mobilisation && <label><input type="checkbox" checked={opts.include_mobilisation} onChange={(e) => setOpts({ ...opts, include_mobilisation: e.target.checked })} /> mobilisation {fmtMoney(pv.mobilisation)}</label>}
-                {pv.demobilisation && <label><input type="checkbox" checked={opts.include_demobilisation} onChange={(e) => setOpts({ ...opts, include_demobilisation: e.target.checked })} /> demobilisation {fmtMoney(pv.demobilisation)}</label>}
-                <Btn onClick={raise_} disabled={busy || (pv.rows.length === 0 && !(pv.mobilisation && opts.include_mobilisation) && !(pv.demobilisation && opts.include_demobilisation))}>
-                  {busy ? "Raising…" : `Raise invoice · ${pv.currency} ${fmtMoney(Number(pv.subtotal) + (pv.mobilisation && opts.include_mobilisation ? Number(pv.mobilisation) : 0) + (pv.demobilisation && opts.include_demobilisation ? Number(pv.demobilisation) : 0))} + GST`}
+                {pv.mobilisation && <span>+ mobilisation {fmtMoney(pv.mobilisation)} <span style={{ opacity: .7 }}>(first invoice of the hire)</span></span>}
+                {pv.demobilisation && <label><input type="checkbox" checked={isFinal} onChange={(e) => setOpts({ ...opts, final: e.target.checked })} /> final invoice of the hire — adds demobilisation {fmtMoney(pv.demobilisation)}</label>}
+                <Btn onClick={raise_} disabled={busy || (pv.rows.length === 0 && !extras)}>
+                  {busy ? "Raising…" : `Raise invoice · ${pv.currency} ${fmtMoney(Number(pv.subtotal) + extras)}${gstPct ? ` + GST ${gstPct}%` : " · no GST"}`}
                 </Btn>
               </div>
             </div>

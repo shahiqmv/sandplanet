@@ -377,7 +377,10 @@ def rental_terms(request):
         msg = rental.set_standard_terms(request.data, request.user)
         if msg:
             return Response({"detail": msg}, status=403)
-    return Response({**rental.standard_terms(), "can_edit": fleet.can_set_rates(request.user)})
+    return Response({**rental.standard_terms(), "can_edit": fleet.can_set_rates(request.user),
+                     # where a new agreement's GST starts from
+                     "gst_registered": rental.company_gst_registered(),
+                     "gst_rate": str(rental.gst_rate())})
 
 
 # ---- phase 5: invoices, receipts and receivables ------------------------------------

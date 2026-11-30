@@ -137,15 +137,26 @@ function StandardTermsEditor({ onClose }) {
 // ---- agreement form --------------------------------------------------------------
 const EMPTY = { customer: "", title: "", site_location: "", start_date: "", end_date: "", billing_cycle: "MONTHLY",
                 currency: "MVR", deposit: "", mobilisation_charge: "", demobilisation_charge: "", customer_rep: "",
-                customer_rep_phone: "", customer_po: "", payment_terms: "", extra_terms: "", notes: "", clauses: [] };
+                customer_rep_phone: "", customer_po: "", payment_terms: "", extra_terms: "", notes: "", clauses: [],
+                charge_gst: false };
 
 function AgreementForm({ initial, onSaved, onCancel }) {
   const [d, setD] = useState({ ...EMPTY, ...(initial || {}) });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
-  useEffect(() => { if (!initial) api("/fleet/terms").then((t) => setD((x) => ({ ...x, payment_terms: t.payment_terms, extra_terms: t.extra_terms, clauses: t.clauses }))).catch(() => {}); }, [initial]);
+  // A new agreement starts from the company's standing: GST charged where
+  // the company holds a GST TIN, none where it is not registered.
+  const [gst, setGst] = useState({ rate: initial?.gst_rate, registered: initial?.company_gst_registered });
+  useEffect(() => { if (!initial) api("/fleet/terms").then((t) => { setGst({ rate: t.gst_rate, registered: t.gst_registered }); setD((x) => ({ ...x, payment_terms: t.payment_terms, extra_terms: t.extra_terms, clauses: t.clauses, charge_gst: !!t.gst_registered })); }).catch(() => {}); }, [initial]);
   const set = (k) => (e) => setD({ ...d, [k]: e.target.value });
   const active = initial?.status === "ACTIVE";
+  // On a running hire the charges still to be invoiced, and the GST, stay
+  // the Rental Manager's to set; a charge already invoiced is fixed.
+  const manager = !!initial?.can_manage;
+  const lockMob = active && (!manager || initial?.mobilisation_billed);
+  const lockDemob = active && (!manager || initial?.demobilisation_billed);
+  const lockGst = active && !manager;
+  const gstPct = Number(gst.rate || 8);
   async function save(e) {
     e.preventDefault();
     setBusy(true); setError(null);
@@ -156,7 +167,11 @@ function AgreementForm({ initial, onSaved, onCancel }) {
     delete body.vehicles;
     try {
       if (initial?.id) {
-        const allowed = active ? ["customer_rep", "customer_rep_phone", "customer_po", "notes", "end_date", "site_location"] : Object.keys(EMPTY).filter((k) => k !== "customer");
+        const allowed = active
+          ? ["customer_rep", "customer_rep_phone", "customer_po", "notes", "end_date", "site_location",
+             ...(lockMob ? [] : ["mobilisation_charge"]), ...(lockDemob ? [] : ["demobilisation_charge"]),
+             ...(lockGst ? [] : ["charge_gst"])]
+          : Object.keys(EMPTY).filter((k) => k !== "customer");
         onSaved(await api(`/fleet/agreements/${initial.id}`, { method: "PATCH", body: Object.fromEntries(allowed.map((k) => [k, body[k]])) }));
       } else {
         onSaved(await api("/fleet/agreements", { method: "POST", body: { ...body, customer: Number(body.customer) } }));
@@ -181,8 +196,20 @@ function AgreementForm({ initial, onSaved, onCancel }) {
         <Field label="Customer's representative (approves the register)"><input style={inputStyle} value={d.customer_rep} onChange={set("customer_rep")} /></Field>
         <Field label="Representative's phone"><input style={inputStyle} value={d.customer_rep_phone} onChange={set("customer_rep_phone")} /></Field>
         <Field label="Security deposit"><input style={inputStyle} type="number" min="0" step="0.01" value={d.deposit ?? ""} onChange={set("deposit")} disabled={active} /></Field>
-        <Field label="Mobilisation charge"><input style={inputStyle} type="number" min="0" step="0.01" value={d.mobilisation_charge ?? ""} onChange={set("mobilisation_charge")} disabled={active} /></Field>
-        <Field label="Demobilisation charge"><input style={inputStyle} type="number" min="0" step="0.01" value={d.demobilisation_charge ?? ""} onChange={set("demobilisation_charge")} disabled={active} /></Field>
+        <Field label={`Mobilisation charge — on the first invoice${initial?.mobilisation_billed ? " (invoiced)" : ""}`}><input style={inputStyle} type="number" min="0" step="0.01" value={d.mobilisation_charge ?? ""} onChange={set("mobilisation_charge")} disabled={lockMob} /></Field>
+        <Field label={`Demobilisation charge — on the last invoice${initial?.demobilisation_billed ? " (invoiced)" : ""}`}><input style={inputStyle} type="number" min="0" step="0.01" value={d.demobilisation_charge ?? ""} onChange={set("demobilisation_charge")} disabled={lockDemob} /></Field>
+        <Field label="GST on this hire's invoices">
+          <select style={inputStyle} value={d.charge_gst ? "1" : "0"} onChange={(e) => setD({ ...d, charge_gst: e.target.value === "1" })} disabled={lockGst}>
+            <option value="0">Not charged</option>
+            <option value="1">Charged at {gstPct}%</option>
+          </select>
+        </Field>
+        {d.charge_gst && gst.registered === false && (
+          <div style={{ gridColumn: "1 / -1", fontSize: 12.5, color: "var(--amber-fg, #8a5a00)", marginBottom: 10 }}>
+            The company's TIN on the Company page is not a GST TIN. Charge GST only if the company is registered for it.</div>)}
+        {active && manager && (
+          <div style={{ gridColumn: "1 / -1", fontSize: 12.5, opacity: .75, marginBottom: 10 }}>
+            On an active agreement the charges and the GST apply to the invoices still to come; invoices already raised keep their figures.</div>)}
         <Field label="Payment terms" wide><input style={inputStyle} value={d.payment_terms} onChange={set("payment_terms")} disabled={active} /></Field>
         <Field label="Special conditions of this hire — one per line; these prevail over the clauses" wide><textarea style={{ ...inputStyle, minHeight: 70 }} value={d.extra_terms} onChange={set("extra_terms")} disabled={active} /></Field>
         <ClauseEditor value={d.clauses} onChange={(v) => setD({ ...d, clauses: v })} disabled={active}
@@ -401,11 +428,15 @@ function AgreementDetail({ id, onBack }) {
           {a.customer_rep && <> · rep {a.customer_rep}{a.customer_rep_phone ? ` (${a.customer_rep_phone})` : ""}</>}
           {a.customer_po && <> · PO {a.customer_po}</>}
         </div>
-        {(Number(a.deposit) || Number(a.mobilisation_charge) || Number(a.demobilisation_charge)) ? (
-          <div style={{ fontSize: 13, marginTop: 4 }}>
-            {Number(a.deposit) ? `Deposit ${a.currency} ${fmtMoney(a.deposit)}` : ""}{Number(a.mobilisation_charge) ? ` · mobilisation ${fmtMoney(a.mobilisation_charge)}` : ""}{Number(a.demobilisation_charge) ? ` · demobilisation ${fmtMoney(a.demobilisation_charge)}` : ""}
-          </div>
-        ) : null}
+        <div style={{ fontSize: 13, marginTop: 4 }}>
+          {Number(a.deposit) ? `Deposit ${a.currency} ${fmtMoney(a.deposit)} · ` : ""}
+          {Number(a.mobilisation_charge) ? `mobilisation ${fmtMoney(a.mobilisation_charge)}${a.mobilisation_billed ? " (invoiced)" : " (on the first invoice)"} · ` : ""}
+          {Number(a.demobilisation_charge) ? `demobilisation ${fmtMoney(a.demobilisation_charge)}${a.demobilisation_billed ? " (invoiced)" : " (on the last invoice)"} · ` : ""}
+          {a.charge_gst ? `GST charged at ${Number(a.gst_rate)}%` : "no GST charged"}
+        </div>
+        {a.demobilisation_due && (
+          <div style={{ fontSize: 13, marginTop: 4, color: "var(--amber-fg, #8a5a00)" }}>
+            This hire is closed and its demobilisation charge has not been invoiced — raise it under Invoices.</div>)}
         {a.close_reason && <p style={{ fontSize: 13 }}>Closed: {a.close_reason}</p>}
         <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap", alignItems: "center" }}>
           <a className="btn btn-secondary" href={`${API_BASE}/fleet/agreements/${id}/pdf`} target="_blank" rel="noreferrer" style={{ textDecoration: "none" }}>{a.status === "DRAFT" ? "Draft PDF" : "Agreement PDF"}</a>

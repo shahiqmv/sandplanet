@@ -5593,8 +5593,16 @@ class RentalAgreement(models.Model):
                                      default=Cycle.MONTHLY)
     currency = models.CharField(max_length=3, default="MVR")
     deposit = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    # Borne by the hirer: mobilisation goes on the hire's first invoice,
+    # demobilisation on its last (owner 2026-11-30).
     mobilisation_charge = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     demobilisation_charge = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    # Whether this hire's invoices charge GST. Per agreement, not per
+    # customer or per company: a company below the registration threshold
+    # charges none, and may register part-way through its hires (owner
+    # 2026-11-30). A new agreement starts from whether the company's TIN is
+    # a GST TIN.
+    charge_gst = models.BooleanField(default=False)
     site_location = models.TextField(blank=True)                        # where the vehicles work
     customer_rep = models.TextField(blank=True)                         # who approves the register
     customer_rep_phone = models.TextField(blank=True)

@@ -70,7 +70,7 @@
 </div>
 <div class="masthead"><img src="{{ logo_src }}"></div>
 <div class="accent"></div>
-<h1>TAX <strong>INVOICE</strong></h1>
+<h1>{% if tax %}TAX {% endif %}<strong>INVOICE</strong></h1>
 
 <table class="parties"><tr>
   <td style="width: 54%">
@@ -78,7 +78,7 @@
     <div class="nm">{{ customer.name }}</div>
     {% if customer.address %}<div class="sub">{{ customer.address }}</div>{% endif %}
     {% if customer.contact %}<div class="sub">Attn: {{ customer.contact }}</div>{% endif %}
-    {% if customer.tin %}<div class="ctin"><b>GST TIN</b>{{ customer.tin }}</div>{% endif %}
+    {% if customer.tin %}<div class="ctin"><b>{% if tax %}GST TIN{% else %}TIN{% endif %}</b>{{ customer.tin }}</div>{% endif %}
   </td>
   <td>
     <table class="meta">

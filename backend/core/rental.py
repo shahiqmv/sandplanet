@@ -40,7 +40,7 @@ STANDARD_CLAUSES = [
     {"heading": "Hire period",
      "text": "The Hire Period begins on the start date whether or not the Hirer puts the Equipment to work. An open-ended hire continues until either party gives seven days' written notice of off-hire. Equipment is on hire, and chargeable, on every calendar day of the Hire Period other than a breakdown day or an off-hire day recorded in the Register."},
     {"heading": "Rates and what they cover",
-     "text": "The Rates are per calendar day on hire, for a working day of up to ten hours. Standby days at the Hirer's site are charged at the full daily rate. Where the schedule says the operator is included, the operator's wages, accommodation and meals are the Owner's; otherwise the operator is charged at the operator rate per day. Fuel, lubricants and consumables are the Hirer's unless the schedule says the rate is with fuel. Rates exclude GST, which is charged at the prevailing rate."},
+     "text": "The Rates are per calendar day on hire, for a working day of up to ten hours. Standby days at the Hirer's site are charged at the full daily rate. Where the schedule says the operator is included, the operator's wages, accommodation and meals are the Owner's; otherwise the operator is charged at the operator rate per day. Fuel, lubricants and consumables are the Hirer's unless the schedule says the rate is with fuel. Where the schedule says GST applies, the Rates exclude it and it is charged at the prevailing rate."},
     {"heading": "The daily register",
      "text": "The Owner's operator records each day's status and hours in the Register. The Hirer's representative named in this agreement approves the Register at the site, in the Owner's application or by signing the paper register, at least weekly. Approved days are final and are invoiced at the Rates. A day not disputed in writing within seven days of the entry is taken as approved."},
     {"heading": "Mobilisation and demobilisation",
@@ -148,6 +148,15 @@ HEADER = ("title", "site_location", "customer_rep", "customer_rep_phone", "custo
           "payment_terms", "extra_terms", "notes", "billing_cycle", "currency")
 
 
+def company_gst_registered():
+    """Whether the company charges GST by default: it holds a GST TIN (the
+    registered number carries GST in it; a company below the registration
+    threshold has a plain TIN). Only where a new agreement starts from — the
+    agreement itself says whether its invoices charge GST."""
+    from .pdf import company_info
+    return "GST" in (company_info().get("tin") or "").upper()
+
+
 def _apply(a, data, errors):
     for k in HEADER:
         if k not in data:
@@ -178,6 +187,9 @@ def _apply(a, data, errors):
                 errors[k] = "Enter a valid amount."
             else:
                 setattr(a, k, d)
+    if "charge_gst" in data:
+        v = data.get("charge_gst")
+        a.charge_gst = v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on")
     if "clauses" in data:
         rows = clean_clauses(data["clauses"])
         if rows is None:
@@ -194,7 +206,9 @@ def create_agreement(data, actor):
     a = RentalAgreement(customer=customer, created_by=actor,
                         currency=customer.default_currency or "MVR",
                         payment_terms=st["payment_terms"], extra_terms=st["extra_terms"],
-                        clauses=st["clauses"])
+                        clauses=st["clauses"],
+                        # where it starts; the form may say otherwise
+                        charge_gst=company_gst_registered() and not customer.gst_exempt)
     errors = {}
     _apply(a, data, errors)
     if errors:
@@ -211,9 +225,29 @@ def update_agreement(a, data, actor):
         return {"detail": "This agreement is closed."}
     if a.status == "ACTIVE":
         allowed = {"customer_rep", "customer_rep_phone", "customer_po", "notes", "end_date", "site_location"}
-        if set(data) - allowed:
+        # What the invoices still to come will carry stays the Rental
+        # Manager's on a running hire: a mobilisation or demobilisation
+        # charge until it has been invoiced, and whether GST is charged. A
+        # hire was activated with no charges on it and its first invoice
+        # could not carry the mobilisation (owner 2026-11-30).
+        money = {"mobilisation_charge": "MOB", "demobilisation_charge": "DEMOB", "charge_gst": None}
+        changed = {k for k in money if k in data and _differs(a, k, data[k])}
+        data = {k: v for k, v in data.items() if k not in money or k in changed}
+        if set(data) - allowed - set(money):
             return {"detail": "An active agreement only changes its representative, PO, "
-                              "location, end date and notes — terminate it to re-let."}
+                              "location, end date, notes, and — by the Rental Manager — its "
+                              "mobilisation and demobilisation charges and GST. Terminate it "
+                              "to re-let."}
+        if changed:
+            from . import fleet
+            if not fleet.can_set_rates(actor):
+                return {"detail": "Only the Rental Manager changes the charges or the GST "
+                                  "of an active agreement."}
+            for k in changed:
+                if money[k] and charge_billed(a, money[k]):
+                    what = "mobilisation" if money[k] == "MOB" else "demobilisation"
+                    return {k: f"The {what} charge has already been invoiced — void that "
+                               "invoice to change it."}
     errors = {}
     _apply(a, data, errors)
     if errors:
@@ -221,6 +255,16 @@ def update_agreement(a, data, actor):
     a.save()
     audit(ENTITY, a.id, "RA_UPDATED", actor=actor, detail={"ref": a.ref, "fields": sorted(data)})
     return None
+
+
+def _differs(a, k, v):
+    """Whether a submitted value would change the agreement's — the form
+    sends every field, changed or not."""
+    cur = getattr(a, k)
+    if isinstance(cur, bool):
+        return cur != (v if isinstance(v, bool) else str(v).lower() in ("1", "true", "yes", "on"))
+    d = _dec(v, ZERO)
+    return d == "bad" or d != cur
 
 
 def set_vehicles(a, rows, actor):
@@ -375,6 +419,7 @@ def agreement_context(a, draft=False):
         "deposit_f": _money(a.deposit) if a.deposit else None,
         "mob_f": _money(a.mobilisation_charge) if a.mobilisation_charge else None,
         "demob_f": _money(a.demobilisation_charge) if a.demobilisation_charge else None,
+        "gst_pct": gst_rate() if a.charge_gst else None,
         "extra": [t.strip() for t in (a.extra_terms or "").splitlines() if t.strip()],
         "clauses": a.clauses or [],
         "signer": ({"name": a.activated_by.full_name} if a.activated_by_id else None),
@@ -606,6 +651,15 @@ def agreement_dict(a, user=None, full=False):
             "customer_rep_phone": a.customer_rep_phone, "customer_po": a.customer_po,
             "deposit": _s(a.deposit), "mobilisation_charge": _s(a.mobilisation_charge),
             "demobilisation_charge": _s(a.demobilisation_charge),
+            "charge_gst": a.charge_gst, "gst_rate": _s(gst_rate()),
+            "company_gst_registered": company_gst_registered(),
+            # a charge already on an invoice is no longer the agreement's to change
+            "mobilisation_billed": charge_billed(a, "MOB"),
+            "demobilisation_billed": charge_billed(a, "DEMOB"),
+            # the hire is over and its demobilisation has not been invoiced
+            "demobilisation_due": bool(a.status in ("COMPLETED", "TERMINATED")
+                                       and a.demobilisation_charge
+                                       and not charge_billed(a, "DEMOB")),
             "payment_terms": a.payment_terms, "extra_terms": a.extra_terms, "notes": a.notes,
             "clauses": a.clauses or [],
             "signed_copy": a.signed_copy.url if a.signed_copy else None,
@@ -716,6 +770,18 @@ def _rows(a, days):
     return rows
 
 
+def is_final(a, d_to, days):
+    """Whether an invoice of these days up to d_to is the hire's last: the
+    hire has ended by then — closed, or past its end date — and nothing
+    billable is left on the register beyond what this invoice takes."""
+    ended = (a.status in ("COMPLETED", "TERMINATED")
+             or (a.end_date is not None and a.end_date <= d_to))
+    if not ended:
+        return False
+    return not (a.register.filter(state__in=HireLog.BILLABLE, invoice__isnull=True)
+                .exclude(id__in=[h.id for h in days]).exists())
+
+
 def invoice_preview(a, d_from, d_to):
     days = list(unbilled_days(a, d_from, d_to))
     rows = _rows(a, days)
@@ -728,6 +794,10 @@ def invoice_preview(a, d_from, d_to):
                              if a.mobilisation_charge and not charge_billed(a, "MOB") else None),
             "demobilisation": (str(a.demobilisation_charge)
                                if a.demobilisation_charge and not charge_billed(a, "DEMOB") else None),
+            # the mobilisation rides on the first invoice raised; the
+            # demobilisation on the last, which this says the invoice is
+            "final": is_final(a, d_to, days),
+            "gst_percent": str(gst_rate() if a.charge_gst else ZERO),
             "currency": a.currency}
 
 
@@ -744,10 +814,19 @@ def create_invoice(a, data, actor):
         return None, "Enter the invoice date."
     days = list(unbilled_days(a, d_from, d_to))
     charges = []
-    if data.get("include_mobilisation") and a.mobilisation_charge and not charge_billed(a, "MOB"):
+    # The hirer bears getting the vehicles to the site and back. The
+    # mobilisation is on the first invoice of the hire — whichever is raised
+    # while it is still unbilled — and is not a box to tick: it was one, and
+    # was left off. The demobilisation is on the last: the invoice that
+    # closes out an ended hire, or the one the Rental team says is final
+    # (owner 2026-11-30).
+    if a.mobilisation_charge and not charge_billed(a, "MOB"):
         charges.append({"kind": "MOB", "label": "Mobilisation to site",
                         "amount": str(_q2(a.mobilisation_charge))})
-    if data.get("include_demobilisation") and a.demobilisation_charge and not charge_billed(a, "DEMOB"):
+    final = data.get("final", data.get("include_demobilisation"))
+    if final is None:
+        final = is_final(a, d_to, days)
+    if final and a.demobilisation_charge and not charge_billed(a, "DEMOB"):
         charges.append({"kind": "DEMOB", "label": "Demobilisation from site",
                         "amount": str(_q2(a.demobilisation_charge))})
     for c in data.get("charges") or []:
@@ -762,7 +841,10 @@ def create_invoice(a, data, actor):
     rows = _rows(a, days)
     sub = _q2(sum((Decimal(r["amount"]) + Decimal(r["operator_amount"]) for r in rows), ZERO)
               + sum((Decimal(c["amount"]) for c in charges), ZERO))
-    gst_pct = ZERO if a.customer.gst_exempt else gst_rate()
+    # GST is the agreement's to say (owner 2026-11-30). It was charged on
+    # every invoice unless the customer was marked exempt, so a company not
+    # registered for GST issued a tax invoice with GST on it.
+    gst_pct = gst_rate() if a.charge_gst else ZERO
     gst = _q2(sub * gst_pct / 100)
     due = inv_date + timedelta(days=a.customer.credit_days or 0)
     with transaction.atomic():
@@ -788,7 +870,7 @@ def issue_invoice(inv, actor):
     if inv.status != "DRAFT":
         return "This invoice is not a draft."
     c = inv.customer
-    if not c.tin and not c.gst_exempt:
+    if inv.gst_percent and not c.tin and not c.gst_exempt:
         return ("The customer has no GST TIN on file — a tax invoice needs it. "
                 "Add it on the customer, or mark them GST exempt.")
     with transaction.atomic():
@@ -875,6 +957,8 @@ def invoice_context(inv, draft=False):
         "rows": rows,
         "charges": [{**c, "amount_f": _money(c["amount"])} for c in inv.charges],
         "subtotal_f": _money(inv.subtotal), "gst_pct": inv.gst_percent,
+        # only an invoice that charges GST is a tax invoice
+        "tax": bool(inv.gst_percent),
         "gst_f": _money(inv.gst), "total_f": _money(inv.total),
         "in_words": amount_in_words(inv.total, "USD" if inv.currency == "USD" else "Rufiyaa"),
         "signer": ({"name": signer.full_name,
