@@ -291,3 +291,43 @@ class AcknowledgementTests(OfferMixin, TestCase):
         rev.save(update_fields=["payload"])
         self.assertIsNone(self.ours())
         self.assertEqual(self.ack().count('<span class="ack-line"></span>'), 8)
+
+
+class CoverCompanyTests(OfferMixin, TestCase):
+    """The cover carries the company's particulars in one panel.
+
+    They were a line of address and TIN under the letterhead, which already
+    prints the address (owner 2026-11-30)."""
+
+    def cover(self):
+        from django.template.loader import render_to_string
+        html = render_to_string("pdf/tender_submission.html",
+                                svc.submission_context(self.tender()))
+        c = html[html.index('<div class="cover">'):]
+        return c[:c.index('<div class="page2">')]
+
+    def test_the_particulars_are_a_panel_not_a_line_under_the_letterhead(self):
+        from .models import CompanyParameter
+        for k, v in (("company_legal_name", "Sample Works Pvt Ltd"),
+                     ("company_address", "12 Sample Magu, Male'"),
+                     ("company_reg_no", "C-0001/2020"),
+                     ("company_tin", "1000001GST501")):
+            CompanyParameter.objects.update_or_create(key=k, defaults={"value": v})
+        c = self.cover()
+        self.assertNotIn('class="addr"', c)
+        panel = c[c.index('<table class="cinfo">'):]
+        panel = panel[:panel.index("</table>")]
+        for text in ("Company information", "Sample Works Pvt Ltd",
+                     "12 Sample Magu, Male&#x27;", "C-0001/2020",
+                     "GST TIN", "1000001GST501"):
+            self.assertIn(text, panel)
+        # the address is on the cover once, in the panel
+        self.assertEqual(c.count("12 Sample Magu"), 1)
+
+    def test_a_company_not_registered_for_gst_shows_a_plain_tin(self):
+        from .models import CompanyParameter
+        CompanyParameter.objects.update_or_create(
+            key="company_tin", defaults={"value": "1000002"})
+        c = self.cover()
+        self.assertNotIn("GST TIN", c)
+        self.assertIn('<td class="k">TIN</td>', c)

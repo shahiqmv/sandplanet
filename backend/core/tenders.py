@@ -1404,6 +1404,10 @@ def submission_context(t):
         "signoff_pending": not names["issued"],
         # not yet cleared by a signatory: every page is marked a draft
         "not_for_issue": not cleared_for_issue(t),
+        # A company registered for GST holds a GST TIN; one that is not has
+        # a plain TIN, and its cover must not call it a GST number.
+        "tin_label": ("GST TIN" if "GST" in (company_info().get("tin") or "")
+                      .upper() else "TIN"),
         # our side of the acknowledgement, once a signatory has cleared it
         "our_sign": signed_for_company(t),
         "issued_on": rev.issued_at if rev else None,
