@@ -1230,16 +1230,16 @@ class HistoricInvoiceTests(BaseCase):
         from .models import TradingInvoice
         self.login(self.finance)
         self.client.post("/api/v1/trading/invoices/historic", {
-            "customer": self.cust.id, "ref": "APSP/2025/0120", "invoice_date": "2025-12-31",
-            "currency": "USD", "subtotal": "3671.63", "gst": "293.73", "received": "500",
-            "description": "Robot Coupe food processor"}, format="json")
-        inv = TradingInvoice.objects.get(ref="APSP/2025/0120")
+            "customer": self.cust.id, "ref": "OLD/2025/0120", "invoice_date": "2025-12-31",
+            "currency": "USD", "subtotal": "3000", "gst": "240", "received": "500",
+            "description": "Food processor"}, format="json")
+        inv = TradingInvoice.objects.get(ref="OLD/2025/0120")
         url = f"/api/v1/trading/invoices/{inv.id}"
         d = self.client.get(url).data
         self.assertEqual((d["ref"], d["customer_name"], d["customer_tin"], d["total"], d["advance_applied"],
                           d["outstanding"], d["historic"], d["has_document"], d["can_attach"], d["entered_by"]),
-                         ("APSP/2025/0120", "Conrad Maldives", "1000100GST001", "3965.36", "500.00",
-                          "3465.36", True, False, True, self.finance.full_name))
+                         ("OLD/2025/0120", "Conrad Maldives", "1000100GST001", "3240.00", "500.00",
+                          "2740.00", True, False, True, self.finance.full_name))
         row = self.client.get("/api/v1/trading/receivables").data["customers"][0]["invoices"][0]
         self.assertFalse(row["has_document"])
         # nothing to open until the original is attached
@@ -1254,7 +1254,7 @@ class HistoricInvoiceTests(BaseCase):
         got = self.client.get(f"{url}/document")
         self.assertEqual((got.status_code, got["Content-Type"], got.content),
                          (200, "application/pdf", b"%PDF-1.4 original"))
-        self.assertIn("APSP-2025-0120.pdf", got["Content-Disposition"])
+        self.assertIn("OLD-2025-0120.pdf", got["Content-Disposition"])
         self.assertTrue(self.client.get("/api/v1/trading/receivables").data["customers"][0]["invoices"][0]["has_document"])
         # Sales read it and open the document; only Finance or the Sales Manager attach
         self.login(self.sales)
@@ -1264,6 +1264,106 @@ class HistoricInvoiceTests(BaseCase):
         self.assertEqual(self.client.post(f"{url}/document", {"file": scan()},
                                           format="multipart").status_code, 403)
         self.assertEqual(self.client.get("/api/v1/trading/invoices/999999").status_code, 404)
+
+
+class PastSaleTests(BaseCase):
+    """A sale delivered before Planet whose tax invoice was never issued:
+    Planet issues it, with a delivery note, dated the day of delivery."""
+
+    def setUp(self):
+        super().setUp()
+        from .models import Customer
+        self.finance = make_user("fin8", User.Role.FINANCE)
+        self.sales = make_user("sales8", User.Role.SALES)
+        self.cust = Customer.objects.create(name="Conrad Maldives", default_currency="USD",
+                                            credit_days=0, tin="1000100GST001", island="South Ari Atoll")
+        self.body = {
+            "customer": self.cust.id, "delivery_date": "2026-07-29", "invoice_date": "2026-07-29",
+            "currency": "USD", "so_ref": "2025/SO/118", "po_number": "PO-7781",
+            "title": "Beach bar outdoor furniture", "received": "13139.28",
+            "lines": [{"description": "Outdoor rope arm chair, teak frame", "spec": "Origin: Indonesia",
+                       "qty": "40", "uom": "Unit", "unit_price": "250"},
+                      {"description": "Outdoor square dining table, teak", "qty": "12", "uom": "Unit",
+                       "unit_price": "180.50"},
+                      {"description": "", "qty": "", "unit_price": ""}]}
+
+    def test_planet_issues_the_invoice_and_the_delivery_note(self):
+        from .models import CostPosting, TradingInvoice
+        url = "/api/v1/trading/invoices/past-sale"
+        self.login(self.sales)
+        self.assertEqual(self.client.post(url, self.body, format="json").status_code, 403)
+        self.login(self.finance)
+        r = self.client.post(url, self.body, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        inv = TradingInvoice.objects.get(id=r.data["id"])
+        # Planet's own numbers: the company's invoice series, the trading DN series
+        self.assertRegex(inv.ref, r"^INV-\d{4}-\d{4}$")
+        self.assertRegex(r.data["delivery"]["ref"], r"^\d{4}-DN-001$")
+        self.assertEqual((str(inv.invoice_date), str(inv.subtotal), str(inv.gst), str(inv.total),
+                          inv.status, inv.historic, inv.order_id, inv.issued_by),
+                         ("2026-07-29", "12166.00", "973.28", "13139.28", "PAID", True, None, self.finance))
+        self.assertEqual((r.data["issued_here"], r.data["has_document"], r.data["outstanding"],
+                          r.data["po_number"], r.data["delivery"]["date"], len(r.data["lines"])),
+                         (True, True, "0.00", "PO-7781", "2026-07-29", 2))
+        self.assertEqual(r.data["lines"][0]["dn_ref"], r.data["delivery"]["ref"])
+        # no stock, no trading cost ledger; nothing owed, so not in the aging —
+        # but listed where it can be found again
+        self.assertEqual(CostPosting.objects.filter(book="TRADING").count(), 0)
+        ag = self.client.get("/api/v1/trading/receivables").data
+        self.assertEqual(ag["customers"], [])
+        self.assertEqual([(s["ref"], s["dn_ref"], s["po_number"]) for s in ag["past_sales"]],
+                         [(inv.ref, r.data["delivery"]["ref"], "PO-7781")])
+        # both documents print, for anyone who can see Receivables
+        self.login(self.sales)
+        for path, name in (("document", inv.ref), ("delivery-note", r.data["delivery"]["ref"])):
+            got = self.client.get(f"/api/v1/trading/invoices/{inv.id}/{path}")
+            self.assertEqual((got.status_code, got["Content-Type"]), (200, "application/pdf"), path)
+            self.assertIn(name, got["Content-Disposition"])
+            self.assertTrue(got.content.startswith(b"%PDF"))
+        # it is Planet's document: nothing to attach over it
+        self.login(self.finance)
+        self.assertFalse(self.client.get(f"/api/v1/trading/invoices/{inv.id}").data["can_attach"])
+        # the statement carries it, settled by what was received before
+        st = self.client.get(f"/api/v1/trading/customers/{self.cust.id}/statement").data
+        self.assertEqual(st["closing"], "0.00")
+        # an ordinary historic invoice has no delivery note to print
+        self.client.post("/api/v1/trading/invoices/historic", {
+            "customer": self.cust.id, "ref": "OLD/2026/0070", "invoice_date": "2026-08-13",
+            "currency": "USD", "subtotal": "1200", "gst": "96"}, format="json")
+        other = TradingInvoice.objects.get(ref="OLD/2026/0070")
+        self.assertEqual(self.client.get(f"/api/v1/trading/invoices/{other.id}/delivery-note").status_code, 404)
+
+    def test_what_it_needs_and_part_paid(self):
+        from .models import TradingInvoice
+        url = "/api/v1/trading/invoices/past-sale"
+        self.login(self.finance)
+        for change, said in (({"delivery_date": ""}, "date the goods were delivered"),
+                             ({"delivery_date": "2099-01-01"}, "future"),
+                             ({"lines": []}, "at least one line"),
+                             ({"lines": [{"description": "Chair", "qty": "0", "unit_price": "5"}]}, "quantity"),
+                             ({"lines": [{"description": "", "qty": "2", "unit_price": "5"}]}, "no description"),
+                             ({"title": " "}, "what the order was for"),
+                             ({"received": "99999999"}, "between 0 and the total"),
+                             ({"customer": 0}, "Pick the customer")):
+            r = self.client.post(url, {**self.body, **change}, format="json")
+            self.assertEqual(r.status_code, 400, change)
+            self.assertIn(said, r.data["detail"])
+        self.assertFalse(TradingInvoice.objects.exists())
+        # a refused entry took no delivery note number
+        r = self.client.post(url, {**self.body, "received": "5000"}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertTrue(r.data["delivery"]["ref"].endswith("-DN-001"))
+        self.assertEqual((r.data["status"], r.data["outstanding"]), ("ISSUED", "8139.28"))
+        row = self.client.get("/api/v1/trading/receivables").data["customers"][0]["invoices"][0]
+        self.assertEqual((row["outstanding"], row["issued_here"], row["has_document"]),
+                         ("8139.28", True, True))
+        # a receipt settles the rest like any other invoice
+        alloc = self.client.get(f"/api/v1/trading/receipts/allocate?customer={self.cust.id}&amount=8139.28").data
+        r2 = self.client.post("/api/v1/trading/receipts", {"customer": self.cust.id, "receipt_date": "2026-11-30",
+                                                           "method": "TT", "allocations": alloc["allocations"]},
+                              format="json")
+        self.assertEqual(r2.status_code, 201, r2.data)
+        self.assertEqual(TradingInvoice.objects.get(id=r.data["id"]).status, "PAID")
 
 
 class ExtraRolesTests(BaseCase):

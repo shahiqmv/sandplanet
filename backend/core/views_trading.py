@@ -750,7 +750,9 @@ def receipt_allocate(request):
 @api_view(["GET"])
 @permission_classes([IsTradingReader])
 def receivables(request):
-    return Response({**trading.aging(), "can_receipt": trading.can_receipt(request.user)})
+    return Response({**trading.aging(), "can_receipt": trading.can_receipt(request.user),
+                     "gst_rate": str(trading.gst_rate()),
+                     "past_sales": trading.past_sales()})
 
 
 def _parse_date(v):
@@ -825,6 +827,7 @@ def invoice_detail(request, iid):
         return Response({"detail": "Not found."}, status=404)
     return Response({**trading.invoice_dict(inv),
                      "can_attach": inv.historic and inv.status != "VOID"
+                     and not trading.issued_here(inv)
                      and request.user.has_any(trading.HISTORIC_ROLES)})
 
 
@@ -842,6 +845,13 @@ def invoice_document(request, iid):
         if msg:
             return Response({"detail": msg}, status=403 if "attaches" in msg else 400)
         return Response(trading.invoice_dict(inv))
+    if trading.issued_here(inv):
+        # a sale from before Planet that Planet invoiced: its PDF is ours
+        try:
+            return _pdf_response(trading.invoice_pdf_bytes(inv),
+                                 f"{inv.ref}.pdf")
+        except Exception as e:                   # pragma: no cover - env dep
+            return Response({"detail": f"PDF engine unavailable: {e}"}, status=500)
     if inv.historic:
         if not inv.original:
             return Response({"detail": "The original of this invoice has not "
@@ -858,6 +868,31 @@ def invoice_document(request, iid):
     except Exception as e:                       # pragma: no cover - env dep
         return Response({"detail": f"PDF engine unavailable: {e}"}, status=500)
     return _pdf_response(pdf, f"{inv.ref}.pdf")
+
+
+@api_view(["GET"])
+@permission_classes([IsTradingReaderAnyMethod])
+def invoice_delivery_note(request, iid):
+    """The delivery note of a sale from before Planet that Planet invoiced."""
+    inv = TradingInvoice.objects.filter(id=iid).first()
+    if inv is None or not trading.issued_here(inv) or not inv.snapshot.get("delivery"):
+        return Response({"detail": "Not found."}, status=404)
+    try:
+        pdf = trading.past_delivery_pdf_bytes(inv)
+    except Exception as e:                       # pragma: no cover - env dep
+        return Response({"detail": f"PDF engine unavailable: {e}"}, status=500)
+    return _pdf_response(pdf, f"{inv.snapshot['delivery']['ref']}.pdf")
+
+
+@api_view(["POST"])
+@permission_classes([IsTradingReaderAnyMethod])
+def past_sale(request):
+    """Invoice a sale delivered before Planet that never had its invoice."""
+    inv, msg = trading.issue_past_sale(request.data, request.user)
+    if msg:
+        return Response({"detail": msg},
+                        status=403 if msg.startswith("Finance or") else 400)
+    return Response(trading.invoice_dict(inv), status=201)
 
 
 # ---- historic invoices (before Planet), for collection only ----------------------

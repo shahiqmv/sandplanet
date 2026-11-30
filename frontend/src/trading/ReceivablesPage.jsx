@@ -199,6 +199,85 @@ function HistoricInvoiceForm({ customers, onSaved, onCancel }) {
   );
 }
 
+// A sale delivered before Planet for which no tax invoice was ever issued:
+// Planet issues it now — its own number, the lines as sold — and prints the
+// delivery note with it (owner 2026-11-30).
+const NEW_LINE = { description: "", spec: "", qty: "", uom: "Unit", unit_price: "" };
+function PastSaleForm({ customers, gstRate, onSaved, onCancel }) {
+  const [d, setD] = useState({ customer: "", delivery_date: "", currency: "USD", title: "", so_ref: "", po_number: "",
+                               vessel: "", receiver: "", received: "" });
+  const [lines, setLines] = useState([{ ...NEW_LINE }]);
+  const [paid, setPaid] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState(null);
+  const set = (k) => (e) => setD({ ...d, [k]: e.target.value });
+  const setLine = (i, k) => (e) => setLines((ls) => ls.map((l, j) => (j === i ? { ...l, [k]: e.target.value } : l)));
+  const cust = customers.find((c) => String(c.id) === String(d.customer));
+  const pct = cust?.gst_exempt ? 0 : Number(gstRate) || 0;
+  const subtotal = lines.reduce((s, l) => s + Math.round((Number(l.qty) || 0) * (Number(l.unit_price) || 0) * 100) / 100, 0);
+  const gst = Math.round(subtotal * pct) / 100;
+  const total = subtotal + gst;
+  async function save(e) {
+    e.preventDefault();
+    if (!window.confirm(`Issue a tax invoice for ${d.currency} ${fmtMoney(total)} dated ${fmtDate(d.delivery_date)}? It takes the next invoice number and cannot be edited afterwards, only voided.`)) return;
+    setBusy(true); setError(null);
+    try {
+      onSaved(await api("/trading/invoices/past-sale", { method: "POST", body: {
+        ...d, customer: Number(d.customer), invoice_date: d.delivery_date,
+        received: paid ? total.toFixed(2) : (d.received || "0"), lines } }));
+    } catch (err) { setError(err.message); setBusy(false); }
+  }
+  return (
+    <form onSubmit={save} style={{ ...card, marginBottom: 16 }}>
+      <h3 style={{ marginTop: 0 }}>Invoice a past sale — delivered before Planet, never invoiced</h3>
+      <p className="t-sub" style={{ marginTop: 0 }}>For an order run on the old system whose tax invoice was never issued. Planet issues the invoice now, with its next number
+        and the date the goods were delivered, and prints a delivery note for the same goods. No stock moves. If the invoice <i>was</i> issued at the time, use “Historic invoice” instead and attach the original.</p>
+      <div className="t-grid">
+        <label className="t-field"><span>Customer</span>
+          <select style={inputStyle} value={d.customer} onChange={set("customer")} required autoFocus>
+            <option value="">— pick —</option>
+            {customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select></label>
+        <label className="t-field"><span>Delivered on (the invoice date)</span><input style={inputStyle} type="date" value={d.delivery_date} onChange={set("delivery_date")} required /></label>
+        <label className="t-field"><span>Currency</span>
+          <select style={inputStyle} value={d.currency} onChange={set("currency")}><option>USD</option><option>MVR</option></select></label>
+        <label className="t-field"><span>Sales order / pro-forma no.</span><input style={inputStyle} value={d.so_ref} onChange={set("so_ref")} maxLength={40} placeholder="e.g. 2026/SO/118" /></label>
+        <label className="t-field"><span>Customer's PO number</span><input style={inputStyle} value={d.po_number} onChange={set("po_number")} maxLength={60} /></label>
+        <label className="t-field t-field-wide"><span>What the order was for (printed on the invoice)</span><input style={inputStyle} value={d.title} onChange={set("title")} maxLength={200} required /></label>
+      </div>
+      <table className="t-table" style={{ marginTop: 10 }}>
+        <thead><tr><th style={th}>Description</th><th style={th}>Specification (optional)</th><th style={{ ...th, width: 90 }}>Qty</th>
+          <th style={{ ...th, width: 80 }}>Unit</th><th style={{ ...th, width: 110 }}>Unit price</th><th style={{ ...th, width: 110, textAlign: "right" }}>Amount</th><th style={th} /></tr></thead>
+        <tbody>{lines.map((l, i) => (
+          <tr key={i}>
+            <td style={td}><input style={inputStyle} value={l.description} onChange={setLine(i, "description")} maxLength={300} required /></td>
+            <td style={td}><textarea style={{ ...inputStyle, minHeight: 34 }} rows={1} value={l.spec} onChange={setLine(i, "spec")} maxLength={1200} /></td>
+            <td style={td}><input style={inputStyle} type="number" step="0.01" min="0" value={l.qty} onChange={setLine(i, "qty")} required /></td>
+            <td style={td}><input style={inputStyle} value={l.uom} onChange={setLine(i, "uom")} maxLength={12} /></td>
+            <td style={td}><input style={inputStyle} type="number" step="0.0001" min="0" value={l.unit_price} onChange={setLine(i, "unit_price")} required /></td>
+            <td style={{ ...td, textAlign: "right" }}>{fmtMoney((Number(l.qty) || 0) * (Number(l.unit_price) || 0))}</td>
+            <td style={td}>{lines.length > 1 && <button type="button" className="t-link" onClick={() => setLines((ls) => ls.filter((_, j) => j !== i))}>remove</button>}</td>
+          </tr>))}</tbody>
+      </table>
+      <button type="button" className="t-link" style={{ marginTop: 6 }} onClick={() => setLines((ls) => [...ls, { ...NEW_LINE }])}>+ Add a line</button>
+      <div className="t-grid" style={{ marginTop: 10 }}>
+        <label className="t-field"><span>Vessel (delivery note, optional)</span><input style={inputStyle} value={d.vessel} onChange={set("vessel")} maxLength={120} /></label>
+        <label className="t-field"><span>Received by (delivery note, optional)</span><input style={inputStyle} value={d.receiver} onChange={set("receiver")} maxLength={120} /></label>
+        <label className="t-field" style={{ alignSelf: "end" }}><span>Payment</span>
+          <span><input type="checkbox" checked={paid} onChange={(e) => setPaid(e.target.checked)} /> Paid in full before Planet</span></label>
+        {!paid && <label className="t-field"><span>Already received before Planet</span><input style={inputStyle} type="number" step="0.01" min="0" value={d.received} onChange={set("received")} placeholder="0" /></label>}
+      </div>
+      <div className="t-sub" style={{ marginTop: 8 }}>Subtotal {fmtMoney(subtotal)} · GST {pct}% {fmtMoney(gst)} · <b>Total {d.currency} {fmtMoney(total)}</b>
+        {" · "}{paid ? "nothing outstanding" : `outstanding ${fmtMoney(total - (Number(d.received) || 0))}`}</div>
+      {error && <p className="t-note t-note-red">{error}</p>}
+      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+        <Btn type="submit" disabled={busy || !d.customer || !d.delivery_date || !d.title || total <= 0}>{busy ? "Issuing…" : "Issue the invoice"}</Btn>
+        <Btn type="button" variant="secondary" onClick={onCancel}>Cancel</Btn>
+      </div>
+    </form>
+  );
+}
+
 // One invoice, opened from the list: what it was for, what has come in
 // against it, and the invoice itself — our PDF, or for an invoice from before
 // Planet the scan of the original, which is attached here (owner 2026-11-30).
@@ -229,9 +308,10 @@ function InvoiceView({ id, onClose, onOrder, onChanged }) {
   return (
     <div style={{ ...card, marginBottom: 16 }}>
       <div className="t-page-head">
-        <h3 style={{ margin: 0 }}>Invoice {inv?.ref || ""}{inv?.historic ? <span className="t-sub" style={{ fontWeight: 400 }}> · issued before Planet</span> : null}</h3>
+        <h3 style={{ margin: 0 }}>Invoice {inv?.ref || ""}{inv?.historic ? <span className="t-sub" style={{ fontWeight: 400 }}> · {inv.issued_here ? "a sale from before Planet, invoiced here" : "issued before Planet"}</span> : null}</h3>
         <div className="t-tools">
-          {inv?.has_document && <a className="t-btn-link" href={doc} target="_blank" rel="noreferrer">{inv.historic ? "Open the original invoice" : "Open the invoice PDF"}</a>}
+          {inv?.has_document && <a className="t-btn-link" href={doc} target="_blank" rel="noreferrer">{inv.historic && !inv.issued_here ? "Open the original invoice" : "Open the invoice PDF"}</a>}
+          {inv?.issued_here && inv.delivery && <a className="t-btn-link" href={`/api/v1/trading/invoices/${id}/delivery-note`} target="_blank" rel="noreferrer">Delivery note {inv.delivery.ref}</a>}
           {inv && !inv.historic && inv.order_id && <button className="t-link" onClick={() => onOrder(inv)}>Go to the order</button>}
           <button className="t-link" onClick={onClose}>Close</button>
         </div>
@@ -247,6 +327,8 @@ function InvoiceView({ id, onClose, onOrder, onChanged }) {
             {fact(inv.historic ? "Entered by" : "Issued by", inv.historic
               ? `${inv.entered_by || "—"}, ${fmtDate(inv.entered_at)}` : inv.issued_by)}
             {!inv.historic && fact("Order", inv.so_ref)}
+            {inv.issued_here && fact("Customer's PO", inv.po_number)}
+            {inv.issued_here && inv.delivery && fact("Delivered", `${fmtDate(inv.delivery.date)} · ${inv.delivery.ref}`)}
           </div>
           {inv.description && <p style={{ margin: "0 0 12px" }}>{inv.description}</p>}
           {inv.lines.length > 0 && (
@@ -276,7 +358,7 @@ function InvoiceView({ id, onClose, onOrder, onChanged }) {
               <tr><td style={td}><b>Still to receive</b></td><td style={{ ...td, textAlign: "right" }}><b>{money(inv.outstanding)}</b></td></tr>
             </tbody>
           </table>
-          {inv.historic && (
+          {inv.historic && !inv.issued_here && (
             <div style={{ marginTop: 12 }}>
               {!inv.has_document && <p className="t-sub" style={{ margin: "0 0 6px" }}>
                 This invoice was issued before Planet, so Planet holds its figures but not the document. {inv.can_attach
@@ -361,6 +443,7 @@ export default function ReceivablesPage({ open }) {
   const [receipts, setReceipts] = useState([]);
   const [recording, setRecording] = useState(null);      // null | customer id | ""
   const [historic, setHistoric] = useState(false);
+  const [pastSale, setPastSale] = useState(false);
   const [statementFor, setStatementFor] = useState(null);
   const [expanded, setExpanded] = useState(null);
   const [viewing, setViewing] = useState(null);          // an invoice id
@@ -386,9 +469,12 @@ export default function ReceivablesPage({ open }) {
           <span className="t-sub">as of {fmtDate(data.as_of)}</span>
           {data.can_receipt && recording === null && <Btn onClick={() => setRecording("")}>+ Record payment</Btn>}
           {data.can_receipt && !historic && <Btn variant="secondary" onClick={() => setHistoric(true)}>+ Historic invoice</Btn>}
+          {data.can_receipt && !pastSale && <Btn variant="secondary" onClick={() => setPastSale(true)}>+ Invoice a past sale</Btn>}
         </div>
       </div>
       {historic && <HistoricInvoiceForm customers={customers} onSaved={() => { setHistoric(false); load(); }} onCancel={() => setHistoric(false)} />}
+      {pastSale && <PastSaleForm customers={customers} gstRate={data.gst_rate}
+                                 onSaved={(inv) => { setPastSale(false); load(); setViewing(inv.id); }} onCancel={() => setPastSale(false)} />}
       {recording !== null && (
         <ReceiptForm customers={customers} preset={recording}
                      onSaved={() => { setRecording(null); load(); }} onCancel={() => setRecording(null)} />
@@ -426,7 +512,7 @@ export default function ReceivablesPage({ open }) {
                     <td style={{ ...td, paddingLeft: 28 }}>
                       <button className="t-link" title="Open this invoice" onClick={() => { setViewing(inv.id); window.scrollTo({ top: 0, behavior: "smooth" }); }}><b>{inv.ref}</b></button>
                       <span className="t-sub"> · {inv.so_ref}{inv.historic ? " · before Planet" : ""} · issued {fmtDate(inv.invoice_date)} · due {fmtDate(inv.due_date)}</span>
-                      {(!inv.historic || inv.has_document) && <> · <a className="t-link" href={`/api/v1/trading/invoices/${inv.id}/document`} target="_blank" rel="noreferrer">{inv.historic ? "original" : "PDF"}</a></>}
+                      {(!inv.historic || inv.has_document) && <> · <a className="t-link" href={`/api/v1/trading/invoices/${inv.id}/document`} target="_blank" rel="noreferrer">{inv.historic && !inv.issued_here ? "original" : "PDF"}</a></>}
                       {inv.historic && data.can_receipt && <> · <button className="t-link" onClick={async () => {
                         const r = window.prompt(`Void ${inv.ref} — why?`); if (!r) return;
                         try { await api(`/trading/invoices/historic/${inv.id}/void`, { method: "POST", body: { reason: r } }); load(); }
@@ -446,6 +532,27 @@ export default function ReceivablesPage({ open }) {
           </tbody>
         </table>
       )}
+
+      {(data.past_sales || []).length > 0 && (
+        <>
+          <h3 style={{ marginTop: 24 }}>Past sales invoiced here</h3>
+          <table className="t-table">
+            <thead><tr><th style={th}>Invoice</th><th style={th}>Dated</th><th style={th}>Customer</th><th style={th}>For</th>
+              <th style={{ ...th, textAlign: "right" }}>Total</th><th style={th}></th></tr></thead>
+            <tbody>{data.past_sales.map((s) => (
+              <tr key={s.id}>
+                <td style={td}><button className="t-link" onClick={() => { setViewing(s.id); window.scrollTo({ top: 0, behavior: "smooth" }); }}><b>{s.ref}</b></button>
+                  {s.status === "VOID" && <> <Chip tone="alert">void</Chip></>}</td>
+                <td style={td}>{fmtDate(s.invoice_date)}</td><td style={td}>{s.customer_name}</td>
+                <td style={td}>{s.description}{s.po_number ? <span className="t-sub"> · PO {s.po_number}</span> : null}</td>
+                <td style={{ ...td, textAlign: "right" }}>{s.currency} {fmtMoney(s.total)}
+                  <div className="t-sub">{Number(s.outstanding) > 0 ? `${fmtMoney(s.outstanding)} to receive` : "paid"}</div></td>
+                <td style={{ ...td, whiteSpace: "nowrap" }}>
+                  <a className="t-link" href={`/api/v1/trading/invoices/${s.id}/document`} target="_blank" rel="noreferrer">Invoice</a>
+                  {s.dn_ref && <> · <a className="t-link" href={`/api/v1/trading/invoices/${s.id}/delivery-note`} target="_blank" rel="noreferrer">{s.dn_ref}</a></>}</td>
+              </tr>))}</tbody>
+          </table>
+        </>)}
 
       <h3 style={{ marginTop: 24 }}>Receipts</h3>
       {receipts.length === 0 ? <p className="t-sub">No customer receipts yet.</p> : (

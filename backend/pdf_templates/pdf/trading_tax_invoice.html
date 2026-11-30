@@ -85,7 +85,7 @@
     <table class="meta">
       <tr><td class="k">Invoice No</td><td class="inv">{{ inv.ref }}</td></tr>
       <tr><td class="k">Date</td><td>{{ inv.invoice_date|date:"d M Y" }}</td></tr>
-      {% if inv.due_date %}<tr><td class="k">Due</td><td>{{ inv.due_date|date:"d M Y" }}</td></tr>{% endif %}
+      {% if inv.due_date and not paid_in_full %}<tr><td class="k">Due</td><td>{{ inv.due_date|date:"d M Y" }}</td></tr>{% endif %}
       <tr><td class="k">Sales order</td><td>{{ order.so_ref }}</td></tr>
       {% if order.po_number %}<tr><td class="k">Your PO</td><td>{{ order.po_number }}</td></tr>{% endif %}
       {% if dn_refs %}<tr><td class="k">Delivery</td><td>{{ dn_refs }}</td></tr>{% endif %}
@@ -130,10 +130,10 @@
 <div class="words">{{ in_words }}</div>
 <div class="terms">
   {% if not gst_pct %}No GST is charged on this invoice.<br>{% endif %}
-  {% if inv.due_date %}Payment due by {{ inv.due_date|date:"d M Y" }}.{% else %}Payment due on receipt of this invoice.{% endif %}
+  {% if paid_in_full %}Paid in full.{% elif inv.due_date %}Payment due by {{ inv.due_date|date:"d M Y" }}.{% else %}Payment due on receipt of this invoice.{% endif %}
 </div>
 
-{% if co.bank.name or co.bank.account_no %}
+{% if paid_in_full %}{% elif co.bank.name or co.bank.account_no %}
 <table class="bankbox">
   <tr><td class="bh" colspan="2">Payment details — please remit to</td></tr>
   <tr>

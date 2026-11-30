@@ -1509,8 +1509,14 @@ def invoice_context(inv, draft=False):
     from .pdf import _money as money
     s = inv.snapshot
     signer = inv.issued_by
+    # a sale from before Planet, invoiced here: the order is what was typed
+    order = inv.order if inv.order_id else s.get("order", {})
+    balance = _q2(inv.total - inv.advance_applied)
+    receipts = TradingReceiptLine.objects.filter(order=inv.order) if inv.order_id \
+        else TradingReceiptLine.objects.none()
     return {
-        "logo_src": logo_src(), "co": company_info(), "inv": inv, "order": inv.order,
+        "logo_src": logo_src(), "co": company_info(), "inv": inv, "order": order,
+        "paid_in_full": not inv.order_id and balance <= ZERO,
         "customer": s.get("customer", {}), "currency": inv.currency,
         "draft": draft and inv.status == "DRAFT", "void": inv.status == "VOID",
         "dn_refs": ", ".join(s.get("dn_refs", [])),
@@ -1521,11 +1527,11 @@ def invoice_context(inv, draft=False):
         "subtotal_f": money(inv.subtotal), "gst_pct": inv.gst_percent,
         "gst_f": money(inv.gst), "total_f": money(inv.total),
         "advance_f": money(inv.advance_applied) if inv.advance_applied else None,
-        "balance_f": money(_q2(inv.total - inv.advance_applied)),
+        "balance_f": money(balance),
         "advance_receipts": ", ".join(sorted({l.receipt.receipt_no for l in
-                                              TradingReceiptLine.objects.filter(order=inv.order)
-                                              .select_related("receipt")})),
-        "in_words": amount_in_words(_q2(inv.total - inv.advance_applied),
+                                              receipts.select_related("receipt")})),
+        # nothing left to pay: the words are the invoice's total
+        "in_words": amount_in_words(balance if balance > ZERO else inv.total,
                                     "USD" if inv.currency == "USD" else "Rufiyaa"),
         "signer": ({"name": signer.full_name,
                     "designation": "Sales Manager" if signer.role == "SALES_MANAGER"
@@ -1537,6 +1543,26 @@ def invoice_context(inv, draft=False):
 def invoice_pdf_bytes(inv):
     from .views_commercial import pdf_bytes
     return pdf_bytes("pdf/trading_tax_invoice.html", invoice_context(inv, draft=True))
+
+
+def past_delivery_pdf_bytes(inv):
+    """The delivery note of a sale delivered before Planet (issue_past_sale):
+    printed from what the invoice holds — there is no delivery record, the
+    goods never passed through Planet's store."""
+    from .pdf import company_info, logo_src
+    from .views_commercial import pdf_bytes
+    s = inv.snapshot
+    d = s.get("delivery") or {}
+    rows = [{"no": i, "description": r["description"], "spec": r.get("spec", ""),
+             "qty_f": _fmt_qty(r["qty"]), "uom": r.get("uom", "")}
+            for i, r in enumerate(s.get("lines", []), 1)]
+    dn = {"ref": d.get("ref", ""), "delivery_date": date.fromisoformat(d["date"]),
+          "vessel": d.get("vessel", ""), "jetty": d.get("jetty") or "Malé harbour",
+          "receiver": d.get("receiver", ""), "notes": d.get("notes", "")}
+    return pdf_bytes("pdf/trading_delivery_note.html", {
+        "logo_src": logo_src(), "co": company_info(), "dn": dn,
+        "order": s.get("order", {}), "customer": s.get("customer", {}),
+        "rows": rows, "despatched_by": ""})
 
 
 def invoice_dict(inv):
@@ -1556,7 +1582,12 @@ def invoice_dict(inv):
         "has_pdf": bool(inv.pdf), "void_reason": inv.void_reason,
         # what there is to open: our own PDF for an invoice issued here, the
         # scan of the original for one from before Planet, if it was attached
-        "has_document": bool(inv.original) if inv.historic else True,
+        "has_document": (bool(inv.original) or issued_here(inv)) if inv.historic else True,
+        # a sale from before Planet that Planet invoiced: its own number, its
+        # own PDF, and a delivery note printed from the same lines
+        "issued_here": issued_here(inv),
+        "delivery": (inv.snapshot or {}).get("delivery"),
+        "po_number": (inv.snapshot or {}).get("order", {}).get("po_number", ""),
         "order_id": inv.order_id, "order": inv.order.ref if inv.order_id else None,
         "so_ref": invoice_label(inv),
         "customer_tin": (inv.snapshot or {}).get("customer", {}).get("tin", ""),
@@ -1641,6 +1672,125 @@ def invoice_label(inv):
 HISTORIC_ROLES = ("FINANCE", "ADMIN", "SALES_MANAGER")
 
 
+def issued_here(inv):
+    """A sale from before Planet whose tax invoice Planet itself issued."""
+    return bool(inv.historic and (inv.snapshot or {}).get("issued_here"))
+
+
+def past_sales():
+    """The sales from before Planet that Planet invoiced — listed apart,
+    because one that is paid in full never shows in the aging."""
+    out = []
+    for inv in (TradingInvoice.objects.filter(historic=True, snapshot__issued_here=True)
+                .select_related("customer").order_by("-invoice_date", "-id")):
+        d = inv.snapshot.get("delivery") or {}
+        out.append({"id": inv.id, "ref": inv.ref, "status": inv.status,
+                    "customer_name": inv.customer.name, "invoice_date": inv.invoice_date,
+                    "description": inv.description, "currency": inv.currency,
+                    "total": _s(inv.total), "outstanding": _s(invoice_outstanding(inv)),
+                    "dn_ref": d.get("ref", ""),
+                    "po_number": inv.snapshot.get("order", {}).get("po_number", "")})
+    return out
+
+
+def issue_past_sale(data, actor):
+    """A sale delivered before Planet for which no tax invoice was ever
+    issued: Planet issues it now, and prints the delivery note (owner
+    2026-11-30 — an order run on the old system, delivered and paid for, the
+    customer asking for the invoice and the old system gone).
+
+    Unlike an invoice merely recorded (create_historic_invoice), this one is
+    Planet's own document: the next number of the company's invoice series,
+    the lines as sold, and a delivery note number from the trading series.
+    It carries the date the goods were delivered — the day the invoice was
+    due — while the record keeps who entered it and when. Like every
+    invoice from before Planet it has no order, moves no stock and posts
+    nothing to the trading cost ledger."""
+    from .models import Customer
+    from .numbering import next_trading_ref
+    if not actor.has_any(HISTORIC_ROLES):
+        return None, "Finance or the Sales Manager invoices a sale from before Planet."
+    customer = Customer.objects.filter(id=data.get("customer"), is_active=True).first()
+    if customer is None:
+        return None, "Pick the customer."
+    try:
+        delivered = date.fromisoformat(str(data.get("delivery_date")))
+    except (TypeError, ValueError):
+        return None, "Enter the date the goods were delivered."
+    if delivered > timezone.localdate():
+        return None, "The delivery date is in the future."
+    try:
+        inv_date = date.fromisoformat(str(data.get("invoice_date") or delivered))
+    except (TypeError, ValueError):
+        return None, "Enter a valid invoice date."
+    if inv_date > timezone.localdate():
+        return None, "The invoice date is in the future."
+    currency = (data.get("currency") or customer.default_currency or "MVR").upper()
+    if currency not in ("MVR", "USD"):
+        return None, "MVR or USD."
+    rows = []
+    for i, ln in enumerate(data.get("lines") or [], 1):
+        desc = " ".join(str(ln.get("description") or "").split())
+        qty, unit = _dec(ln.get("qty")), _dec(ln.get("unit_price"))
+        if not desc and qty is None and unit is None:
+            continue
+        if not desc:
+            return None, f"Line {i} has no description."
+        if qty is None or qty <= 0 or unit is None or unit < 0:
+            return None, f"Line {i}: enter the quantity and the unit price."
+        rows.append({"description": desc[:300],
+                     "spec": str(ln.get("spec") or "").strip()[:1200],
+                     "uom": str(ln.get("uom") or "").strip()[:12],
+                     "qty": str(_q2(qty)), "unit_sell": str(_q4(unit)),
+                     "amount": str(_q2(unit * qty))})
+    if not rows:
+        return None, "Enter what was sold — at least one line."
+    subtotal = _q2(sum((Decimal(r["amount"]) for r in rows), ZERO))
+    pct = _dec(data.get("gst_percent"))
+    if pct is None:
+        pct = ZERO if customer.gst_exempt else gst_rate()
+    if pct < 0 or pct > 100:
+        return None, "The GST rate is a percentage."
+    gst = _q2(subtotal * pct / 100)
+    total = _q2(subtotal + gst)
+    received = _dec(data.get("received"), ZERO)
+    if received is None or received < 0 or received > total:
+        return None, "Amount already received must be between 0 and the total."
+    received = _q2(received)
+    order = {"so_ref": str(data.get("so_ref") or "").strip()[:40],
+             "po_number": str(data.get("po_number") or "").strip()[:60],
+             "title": " ".join(str(data.get("title") or "").split())[:200]}
+    if not order["title"]:
+        return None, "Say what the order was for — it is printed on the invoice."
+    with transaction.atomic():
+        dn_ref = next_trading_ref("DN")
+        for r in rows:
+            r["dn_ref"] = dn_ref
+        inv = TradingInvoice.objects.create(
+            order=None, customer=customer, historic=True, description=order["title"],
+            ref=_next_invoice_no(), status="PAID" if received >= total else "ISSUED",
+            invoice_date=inv_date,
+            due_date=inv_date + timedelta(days=customer.credit_days or 0),
+            currency=currency,
+            snapshot={"customer": _customer_block(customer), "lines": rows,
+                      "dn_refs": [dn_ref], "issued_here": True, "order": order,
+                      "delivery": {
+                          "ref": dn_ref, "date": delivered.isoformat(),
+                          "vessel": str(data.get("vessel") or "").strip()[:120],
+                          "jetty": str(data.get("jetty") or "").strip()[:120],
+                          "receiver": str(data.get("receiver") or "").strip()[:120],
+                          "notes": str(data.get("notes") or "").strip()[:500]}},
+            subtotal=subtotal, gst_percent=pct, gst=gst, total=total,
+            advance_applied=received, created_by=actor, issued_by=actor,
+            issued_at=timezone.now())
+    audit(ENTITY, 0, "PAST_SALE_INVOICED", actor=actor,
+          detail={"invoice": inv.ref, "delivery_note": dn_ref, "customer": customer.name,
+                  "dated": inv_date.isoformat(), "delivered": delivered.isoformat(),
+                  "total": str(total), "received_before": str(received),
+                  "po": order["po_number"]})
+    return inv, None
+
+
 def create_historic_invoice(data, actor):
     """An invoice issued before Planet, still unpaid: entered only to be
     collected. ISSUED at once, no order, no postings (its revenue lives in
@@ -1704,7 +1854,7 @@ ORIGINAL_MAX = 15 * 1024 * 1024
 def attach_original(inv, upload, actor):
     """Keep a scan of the invoice as it was issued with a historic invoice's
     record. A later one replaces it."""
-    if not inv.historic:
+    if not inv.historic or issued_here(inv):
         return ("An invoice issued in Planet has its own PDF — there is "
                 "nothing to attach.")
     if not actor.has_any(HISTORIC_ROLES):
@@ -1923,7 +2073,9 @@ def aging(as_of=None):
         row["invoices"].append({"id": inv.id, "ref": inv.ref,
                                 "order": inv.order.ref if inv.order_id else None,
                                 "order_id": inv.order_id, "historic": inv.historic,
-                                "has_document": bool(inv.original) if inv.historic else True,
+                                "has_document": (bool(inv.original) or issued_here(inv))
+                                if inv.historic else True,
+                                "issued_here": issued_here(inv),
                                 "so_ref": invoice_label(inv), "invoice_date": inv.invoice_date,
                                 "due_date": inv.due_date, "total": _s(inv.total),
                                 "outstanding": _s(out), "overdue_days": max(0, overdue),
