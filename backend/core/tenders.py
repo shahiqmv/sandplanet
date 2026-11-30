@@ -511,7 +511,6 @@ def signoff(t):
 
     Returns {"reviewed_by", "approved_by", "issued"}; a name is "" where
     there is none."""
-    from .models import AuditLog
     doc = t.document
     rev = doc.current_revision
     out = {"reviewed_by": "", "approved_by": "", "issued": False}
@@ -525,6 +524,18 @@ def signoff(t):
         return {"reviewed_by": kept.get("reviewed_by") or "",
                 "approved_by": kept.get("approved_by") or "",
                 "issued": True}
+    for key, row in _approvals(t, rev).items():
+        if row is not None and row.actor_id:
+            out[key] = row.actor.full_name or row.actor.username
+    return out
+
+
+def _approvals(t, rev):
+    """The trail's rows for the Director's review and the signatory's
+    clearance of this revision since it was last sent up — each None where
+    that step has not been taken, both None once it has been sent back."""
+    from .models import AuditLog
+    out = {"reviewed_by": None, "approved_by": None}
     rows = AuditLog.objects.filter(entity="tender", entity_id=t.id)
     sent = (rows.filter(event="TENDER_SENT_FOR_APPROVAL",
                         detail__rev=rev.rev_label).order_by("-id").first())
@@ -535,11 +546,72 @@ def signoff(t):
         return out
     for key, event in (("reviewed_by", "TENDER_PD_APPROVED"),
                        ("approved_by", "TENDER_CLEARED")):
-        row = (since.filter(event=event).select_related("actor")
-               .order_by("-id").first())
-        if row is not None and row.actor_id:
-            out[key] = row.actor.full_name or row.actor.username
+        out[key] = (since.filter(event=event).select_related("actor")
+                    .order_by("-id").first())
     return out
+
+
+def _clearer(t, rev):
+    """Who cleared this revision, their title and the day, from the trail."""
+    from django.utils import timezone
+    row = _approvals(t, rev)["approved_by"]
+    if row is None or not row.actor_id:
+        return None
+    u = row.actor
+    return {"approved_by_id": u.id,
+            "approved_by": u.full_name or u.username,
+            "approved_designation": (
+                u.designation
+                or {"SIGNATORY": "Authorised Signatory",
+                    "DIRECTOR": "Director"}.get(u.role, "")),
+            "approved_on": timezone.localtime(row.at).date().isoformat()}
+
+
+def signed_for_company(t):
+    """Our side of the acknowledgement on the offer, or None.
+
+    The acknowledgement printed four blank lines for the company even after
+    a signatory had cleared the offer, so a cleared pack still had to be
+    printed, signed by hand and scanned before it could go out (owner
+    2026-11-30). Clearing the offer is the signature: from then on our side
+    carries the signatory who cleared it — name, title, the day they cleared
+    it — with their signature stamp and the company seal where they have a
+    stamp on file; one who has none leaves the signature line to sign by
+    hand. Not before clearance, and not on an offer issued before the
+    clearance was kept on the revision: that one prints as it went out."""
+    from .models import User
+    from .pdf import _img_data_uri, company_stamp_data_uri
+    doc = t.document
+    rev = doc.current_revision
+    if rev is None or not cleared_for_issue(t):
+        return None
+    who = None
+    if rev.issued_at is not None:
+        kept = (rev.payload or {}).get("signoff")
+        if kept is None:
+            return None
+        if kept.get("approved_by_id"):
+            who = kept
+    who = who or _clearer(t, rev)
+    if who is None:
+        return None
+    stamp = ""
+    signer = User.objects.filter(pk=who["approved_by_id"]).first()
+    if signer is not None and signer.stamp:
+        try:
+            with signer.stamp.open("rb") as fh:
+                stamp = _img_data_uri(fh.read())
+        except Exception:                # a stamp file that will not open
+            stamp = ""
+    try:
+        on = date.fromisoformat(who.get("approved_on") or "")
+    except ValueError:
+        on = None
+    return {"name": who["approved_by"],
+            "designation": who.get("approved_designation") or "",
+            "date": on.strftime("%d %B %Y") if on else "",
+            "stamp_src": stamp,
+            "seal_src": company_stamp_data_uri() if stamp else ""}
 
 
 @transaction.atomic
@@ -579,10 +651,13 @@ def issue_revision(t, data, actor):
     # Who reviewed and approved it goes on the revision with the value, read
     # before the revision is stamped issued.
     names = signoff(t)
-    rev.issued_at = timezone.now()
     rev.payload = {**(rev.payload or {}), "value": str(t.value_submitted),
                    "signoff": {"reviewed_by": names["reviewed_by"],
-                               "approved_by": names["approved_by"]}}
+                               "approved_by": names["approved_by"],
+                               # the signatory, their title and the day:
+                               # what our side of the acknowledgement prints
+                               **(_clearer(t, rev) or {})}}
+    rev.issued_at = timezone.now()
     rev.save(update_fields=["issued_at", "payload"])
     t.submitted_at = rev.issued_at
     t.save(update_fields=["submitted_at"])
@@ -1329,6 +1404,8 @@ def submission_context(t):
         "signoff_pending": not names["issued"],
         # not yet cleared by a signatory: every page is marked a draft
         "not_for_issue": not cleared_for_issue(t),
+        # our side of the acknowledgement, once a signatory has cleared it
+        "our_sign": signed_for_company(t),
         "issued_on": rev.issued_at if rev else None,
         "our_bill": t.submit_our_format,
     }

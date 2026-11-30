@@ -90,6 +90,19 @@
   .ack-row { font-size: 8.5pt; color: #5B6672; margin-top: 12pt; }
   .ack-line { display: inline-block; border-bottom: 1pt solid #9AA4AD;
               width: 132pt; }
+  /* our side, filled from the signatory's clearance */
+  table.ack table.ours { border-collapse: collapse; margin-top: 3pt; }
+  table.ack table.ours td { width: auto; padding: 9pt 0 1.5pt 0;
+                            vertical-align: bottom; border: none; }
+  table.ack table.ours td.k { width: 60pt; font-size: 8.5pt; color: #5B6672; }
+  table.ack table.ours td.v { width: 168pt; padding-left: 3pt; font-size: 9pt;
+                              font-weight: 600; color: #1A2530;
+                              border-bottom: 1pt solid #9AA4AD; }
+  .ack-stamp { max-height: 34pt; max-width: 92pt; vertical-align: bottom; }
+  .ack-seal { max-height: 40pt; max-width: 52pt; opacity: .92;
+              vertical-align: bottom; margin-left: 8pt; }
+  /* the acknowledgement is never split across two pages */
+  .ackblock { page-break-inside: avoid; }
 
   .bill { width: 100%; border-collapse: collapse; margin-top: 6pt;
           border: 1pt solid #C9D9E5; }
@@ -222,6 +235,7 @@
     {% endfor %}
   </table>
 
+  <div class="ackblock">
   <div class="secttitle" style="margin-top:16pt;">Acknowledgement</div>
   <div class="sect-rule"></div>
   <div class="strap">Signature below confirms acceptance of the pricing,
@@ -230,10 +244,20 @@
     <tr>
       <td class="left">
         <div class="ack-for">For {{ co.legal_name }}</div>
+        {% if our_sign %}
+        {# Cleared by a signatory: that clearance is our signature. #}
+        <table class="ours">
+          <tr><td class="k">Name:</td><td class="v">{{ our_sign.name }}</td></tr>
+          <tr><td class="k">Designation:</td><td class="v">{{ our_sign.designation }}</td></tr>
+          <tr><td class="k">Signature:</td><td class="v">{% if our_sign.stamp_src %}<img class="ack-stamp" src="{{ our_sign.stamp_src }}">{% endif %}{% if our_sign.seal_src %}<img class="ack-seal" src="{{ our_sign.seal_src }}">{% endif %}</td></tr>
+          <tr><td class="k">Date:</td><td class="v">{{ our_sign.date }}</td></tr>
+        </table>
+        {% else %}
         <div class="ack-row">Name: <span class="ack-line"></span></div>
         <div class="ack-row">Designation: <span class="ack-line"></span></div>
         <div class="ack-row">Signature: <span class="ack-line"></span></div>
         <div class="ack-row">Date: <span class="ack-line"></span></div>
+        {% endif %}
       </td>
       <td>
         <div class="ack-for">For {{ tender.client_name }}</div>
@@ -244,6 +268,7 @@
       </td>
     </tr>
   </table>
+  </div>
 </div>
 
 {# ---- The bill, where it is ours to send ---- #}

@@ -14,7 +14,7 @@ from .tests import make_user
 from .tests_tenders import GateMixin
 
 
-class SignoffTests(GateMixin, TestCase):
+class OfferMixin(GateMixin):
     def setUp(self):
         self.site = Site.objects.create(code="HDR", name="Hudhuranfushi",
                                         status=Site.Status.ACTIVE)
@@ -42,6 +42,8 @@ class SignoffTests(GateMixin, TestCase):
         self.client.force_authenticate(self.qs)
         return r
 
+
+class SignoffTests(OfferMixin, TestCase):
     def names(self):
         c = svc.submission_context(self.tender())
         return c["reviewed_by"], c["approved_by"], c["signoff_pending"]
@@ -101,8 +103,9 @@ class SignoffTests(GateMixin, TestCase):
         self.clear(self.t["id"])
         self.act(self.qs, "issue")
         rev = self.tender().document.current_revision
-        self.assertEqual(rev.payload["signoff"],
-                         {"reviewed_by": "So_Dir", "approved_by": "So_Sig"})
+        kept = rev.payload["signoff"]
+        self.assertEqual((kept["reviewed_by"], kept["approved_by"]),
+                         ("So_Dir", "So_Sig"))
         # a later change of name does not restate what the client was sent
         User.objects.filter(pk=self.sig.pk).update(full_name="Renamed")
         self.assertEqual(self.names(), ("So_Dir", "So_Sig", False))
@@ -174,3 +177,117 @@ class SignoffTests(GateMixin, TestCase):
         marked, name, cleared = self.pack()
         self.assertTrue(marked)
         self.assertIn("-R1-DRAFT.pdf", name)
+
+
+# a one-pixel PNG, standing in for a signatory's uploaded stamp
+PNG = (b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+       b"\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\rIDATx\x9cc\xf8\xcf"
+       b"\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99=\x1d\x00\x00\x00\x00IEND"
+       b"\xaeB`\x82")
+
+
+class AcknowledgementTests(OfferMixin, TestCase):
+    """Our side of the acknowledgement is the signatory's clearance.
+
+    It printed four blank lines for the company even on a cleared offer
+    (owner 2026-11-30)."""
+
+    def setUp(self):
+        super().setUp()
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.sig.designation = "Managing Director"
+        self.sig.stamp = SimpleUploadedFile("stamp.png", PNG,
+                                            content_type="image/png")
+        self.sig.save()
+        self.addCleanup(lambda: self.sig.stamp.delete(save=False))
+        from unittest.mock import patch
+        p = patch("core.pdf.company_stamp_bytes", return_value=PNG)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def ours(self):
+        return svc.submission_context(self.tender())["our_sign"]
+
+    def ack(self):
+        from django.template.loader import render_to_string
+        html = render_to_string("pdf/tender_submission.html",
+                                svc.submission_context(self.tender()))
+        a = html[html.index('<div class="ackblock">'):]
+        return a.split('<div class="page2">')[0]
+
+    def test_our_side_is_blank_until_a_signatory_clears_the_offer(self):
+        self.assertIsNone(self.ours())
+        self.act(self.qs, "send-for-approval", {"value": "500"})
+        self.act(self.director, "approve")
+        # the Director's review is not the company's signature
+        self.assertIsNone(self.ours())
+        self.assertEqual(self.ack().count('<span class="ack-line"></span>'), 8)
+        self.assertNotIn("<img", self.ack())
+
+    def test_clearing_it_signs_for_the_company(self):
+        from django.utils import timezone
+        self.clear(self.t["id"])
+        o = self.ours()
+        self.assertEqual((o["name"], o["designation"]),
+                         ("So_Sig", "Managing Director"))
+        self.assertEqual(o["date"],
+                         timezone.localdate().strftime("%d %B %Y"))
+        self.assertTrue(o["stamp_src"].startswith("data:image/png;base64,"))
+        self.assertTrue(o["seal_src"].startswith("data:image/png;base64,"))
+        a = self.ack()
+        self.assertIn("So_Sig", a)
+        self.assertIn("Managing Director", a)
+        self.assertEqual(a.count("<img"), 2)
+        # the client's side is still theirs to fill
+        self.assertEqual(a.count('<span class="ack-line"></span>'), 4)
+
+    def test_a_signatory_with_no_stamp_signs_by_hand(self):
+        self.sig.stamp.delete(save=True)
+        self.sig.designation = ""
+        self.sig.save()
+        self.clear(self.t["id"])
+        o = self.ours()
+        self.assertEqual((o["name"], o["designation"]),
+                         ("So_Sig", "Authorised Signatory"))
+        # no stamp, and no seal without a signature beside it
+        self.assertEqual((o["stamp_src"], o["seal_src"]), ("", ""))
+        self.assertNotIn("<img", self.ack())
+
+    def test_pulled_back_it_is_unsigned_again(self):
+        self.clear(self.t["id"])
+        self.act(self.sig, "return", {"comment": "One more look"})
+        self.assertIsNone(self.ours())
+
+    def test_an_issued_offer_keeps_who_signed_it_and_when(self):
+        self.clear(self.t["id"])
+        self.act(self.qs, "issue")
+        kept = self.tender().document.current_revision.payload["signoff"]
+        self.assertEqual(kept["approved_by_id"], self.sig.id)
+        self.assertEqual(kept["approved_designation"], "Managing Director")
+        before = self.ours()
+        User.objects.filter(pk=self.sig.pk).update(full_name="Renamed",
+                                                   designation="Chairman")
+        self.assertEqual(self.ours(), before)
+        self.assertEqual(before["name"], "So_Sig")
+
+    def test_an_offer_issued_with_only_the_names_kept_reads_the_trail(self):
+        # issued between the names being kept and the signature being kept
+        self.clear(self.t["id"])
+        self.act(self.qs, "issue")
+        t = self.tender()
+        rev = t.document.current_revision
+        rev.payload = {**rev.payload,
+                       "signoff": {"reviewed_by": "So_Dir",
+                                   "approved_by": "So_Sig"}}
+        rev.save(update_fields=["payload"])
+        self.assertEqual(self.ours()["name"], "So_Sig")
+
+    def test_an_offer_issued_before_this_stays_unsigned_as_it_went_out(self):
+        self.clear(self.t["id"])
+        self.act(self.qs, "issue")
+        t = self.tender()
+        rev = t.document.current_revision
+        rev.payload = {k: v for k, v in rev.payload.items() if k != "signoff"}
+        rev.save(update_fields=["payload"])
+        self.assertIsNone(self.ours())
+        self.assertEqual(self.ack().count('<span class="ack-line"></span>'), 8)
