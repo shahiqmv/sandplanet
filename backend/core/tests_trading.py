@@ -1222,6 +1222,49 @@ class HistoricInvoiceTests(BaseCase):
         r = self.client.post(f"/api/v1/trading/invoices/historic/{inv.id}/void", {"reason": "x"}, format="json")
         self.assertEqual(r.status_code, 400)
 
+    def test_it_opens_from_receivables_and_keeps_a_scan_of_the_original(self):
+        """Whoever chases the money can open the invoice: its figures, what
+        came in against it, and the document itself once it is attached."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+
+        from .models import TradingInvoice
+        self.login(self.finance)
+        self.client.post("/api/v1/trading/invoices/historic", {
+            "customer": self.cust.id, "ref": "APSP/2025/0120", "invoice_date": "2025-12-31",
+            "currency": "USD", "subtotal": "3671.63", "gst": "293.73", "received": "500",
+            "description": "Robot Coupe food processor"}, format="json")
+        inv = TradingInvoice.objects.get(ref="APSP/2025/0120")
+        url = f"/api/v1/trading/invoices/{inv.id}"
+        d = self.client.get(url).data
+        self.assertEqual((d["ref"], d["customer_name"], d["customer_tin"], d["total"], d["advance_applied"],
+                          d["outstanding"], d["historic"], d["has_document"], d["can_attach"], d["entered_by"]),
+                         ("APSP/2025/0120", "Conrad Maldives", "1000100GST001", "3965.36", "500.00",
+                          "3465.36", True, False, True, self.finance.full_name))
+        row = self.client.get("/api/v1/trading/receivables").data["customers"][0]["invoices"][0]
+        self.assertFalse(row["has_document"])
+        # nothing to open until the original is attached
+        self.assertEqual(self.client.get(f"{url}/document").status_code, 404)
+        scan = lambda name="inv.pdf": SimpleUploadedFile(name, b"%PDF-1.4 original", content_type="application/pdf")  # noqa: E731
+        self.assertEqual(self.client.post(f"{url}/document", {"file": scan("inv.exe")},
+                                          format="multipart").status_code, 400)
+        self.assertEqual(self.client.post(f"{url}/document", {}, format="multipart").status_code, 400)
+        r = self.client.post(f"{url}/document", {"file": scan()}, format="multipart")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertTrue(r.data["has_document"])
+        got = self.client.get(f"{url}/document")
+        self.assertEqual((got.status_code, got["Content-Type"], got.content),
+                         (200, "application/pdf", b"%PDF-1.4 original"))
+        self.assertIn("APSP-2025-0120.pdf", got["Content-Disposition"])
+        self.assertTrue(self.client.get("/api/v1/trading/receivables").data["customers"][0]["invoices"][0]["has_document"])
+        # Sales read it and open the document; only Finance or the Sales Manager attach
+        self.login(self.sales)
+        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertFalse(self.client.get(url).data["can_attach"])
+        self.assertEqual(self.client.get(f"{url}/document").status_code, 200)
+        self.assertEqual(self.client.post(f"{url}/document", {"file": scan()},
+                                          format="multipart").status_code, 403)
+        self.assertEqual(self.client.get("/api/v1/trading/invoices/999999").status_code, 404)
+
 
 class ExtraRolesTests(BaseCase):
     """A user keeps one primary role; Sales / Sales Manager / Rental /

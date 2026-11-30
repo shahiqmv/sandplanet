@@ -812,6 +812,54 @@ def order_proforma(request, pk):
     return _pdf_response(pdf, f"PI-{order.so_ref}.pdf")
 
 
+# ---- an invoice opened from Receivables ---------------------------------------------
+
+@api_view(["GET"])
+@permission_classes([IsTradingReaderAnyMethod])
+def invoice_detail(request, iid):
+    """One invoice — issued here or from before Planet — with what has been
+    received against it, for whoever is chasing the money."""
+    inv = (TradingInvoice.objects.filter(id=iid)
+           .select_related("order", "customer", "created_by", "issued_by").first())
+    if inv is None:
+        return Response({"detail": "Not found."}, status=404)
+    return Response({**trading.invoice_dict(inv),
+                     "can_attach": inv.historic and inv.status != "VOID"
+                     and request.user.has_any(trading.HISTORIC_ROLES)})
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsTradingReaderAnyMethod])
+@parser_classes([MultiPartParser, FormParser])
+def invoice_document(request, iid):
+    """GET: the invoice itself — our PDF, or the scan of a historic
+    invoice's original. POST {file}: attach that scan."""
+    inv = TradingInvoice.objects.filter(id=iid).select_related("order").first()
+    if inv is None:
+        return Response({"detail": "Not found."}, status=404)
+    if request.method == "POST":
+        msg = trading.attach_original(inv, request.FILES.get("file"), request.user)
+        if msg:
+            return Response({"detail": msg}, status=403 if "attaches" in msg else 400)
+        return Response(trading.invoice_dict(inv))
+    if inv.historic:
+        if not inv.original:
+            return Response({"detail": "The original of this invoice has not "
+                                       "been attached."}, status=404)
+        ext = inv.original.name.rsplit(".", 1)[-1].lower()
+        resp = HttpResponse(inv.original.read(), content_type=trading.ORIGINAL_TYPES.get(
+            ext, "application/octet-stream"))
+        resp["Content-Disposition"] = f'inline; filename="{inv.ref.replace("/", "-")}.{ext}"'
+        return resp
+    if inv.pdf and inv.status != "VOID":
+        return _pdf_response(inv.pdf.read(), f"{inv.ref}.pdf")
+    try:
+        pdf = trading.invoice_pdf_bytes(inv)
+    except Exception as e:                       # pragma: no cover - env dep
+        return Response({"detail": f"PDF engine unavailable: {e}"}, status=500)
+    return _pdf_response(pdf, f"{inv.ref}.pdf")
+
+
 # ---- historic invoices (before Planet), for collection only ----------------------
 
 @api_view(["POST"])

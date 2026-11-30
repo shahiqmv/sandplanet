@@ -1572,6 +1572,12 @@ def trading_inv_path(instance, filename):
     return f"trading/invoices/{instance.order.ref}/{filename}"
 
 
+def trading_original_path(instance, filename):
+    import uuid
+    ext = ("." + filename.rsplit(".", 1)[1].lower()[:6]) if "." in filename else ""
+    return f"trading/invoices/historic/{uuid.uuid4().hex[:14]}{ext}"
+
+
 class TradingDelivery(models.Model):
     """A delivery note (TDN series): goods leaving the HO store for the
     customer's vessel at Malé harbour (TRADING_BUILD_BRIEF.md §4). Despatch
@@ -1670,6 +1676,12 @@ class TradingInvoice(models.Model):
     gst = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     total = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     pdf = models.FileField(upload_to=trading_inv_path, null=True, blank=True)
+    # An invoice from before Planet has no PDF of ours — the original was
+    # issued elsewhere. A scan of that original can be kept with the record,
+    # so whoever chases the money can open what the customer was sent (owner
+    # 2026-11-30).
+    original = models.FileField(upload_to=trading_original_path, null=True,
+                                blank=True)
     posting_ids = models.JSONField(default=list, blank=True)
     void_reason = models.TextField(blank=True)
     created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name="+")

@@ -1554,6 +1554,14 @@ def invoice_dict(inv):
         "received": _s(invoice_received(inv)), "credited": _s(invoice_credited(inv)),
         "outstanding": _s(invoice_outstanding(inv)),
         "has_pdf": bool(inv.pdf), "void_reason": inv.void_reason,
+        # what there is to open: our own PDF for an invoice issued here, the
+        # scan of the original for one from before Planet, if it was attached
+        "has_document": bool(inv.original) if inv.historic else True,
+        "order_id": inv.order_id, "order": inv.order.ref if inv.order_id else None,
+        "so_ref": invoice_label(inv),
+        "customer_tin": (inv.snapshot or {}).get("customer", {}).get("tin", ""),
+        "entered_by": inv.created_by.full_name if inv.created_by_id else None,
+        "entered_at": inv.created_at,
         "issued_at": inv.issued_at,
         "issued_by": inv.issued_by.full_name if inv.issued_by_id else None,
         "credit_notes": [{"id": c.id, "ref": c.ref, "amount": _s(c.amount),
@@ -1686,6 +1694,37 @@ def create_historic_invoice(data, actor):
           detail={"invoice": inv.ref, "customer": customer.name, "total": str(total),
                   "received_before": str(_q2(received))})
     return inv, None
+
+
+ORIGINAL_TYPES = {"pdf": "application/pdf", "jpg": "image/jpeg",
+                  "jpeg": "image/jpeg", "png": "image/png"}
+ORIGINAL_MAX = 15 * 1024 * 1024
+
+
+def attach_original(inv, upload, actor):
+    """Keep a scan of the invoice as it was issued with a historic invoice's
+    record. A later one replaces it."""
+    if not inv.historic:
+        return ("An invoice issued in Planet has its own PDF — there is "
+                "nothing to attach.")
+    if not actor.has_any(HISTORIC_ROLES):
+        return "Finance or the Sales Manager attaches the original invoice."
+    if inv.status == "VOID":
+        return "This invoice has been voided."
+    if upload is None:
+        return "Choose the file — a PDF or a photo of the invoice."
+    ext = upload.name.rsplit(".", 1)[-1].lower() if "." in upload.name else ""
+    if ext not in ORIGINAL_TYPES:
+        return "The original invoice must be a PDF, JPG or PNG."
+    if upload.size > ORIGINAL_MAX:
+        return "That file is over 15 MB — scan it smaller."
+    replaced = bool(inv.original)
+    inv.original = upload
+    inv.save(update_fields=["original"])
+    audit(ENTITY, 0, "HISTORIC_INVOICE_DOCUMENT", actor=actor,
+          detail={"invoice": inv.ref, "file": upload.name[:120],
+                  "replaced": replaced})
+    return None
 
 
 def auto_allocate(customer, amount):
@@ -1884,6 +1923,7 @@ def aging(as_of=None):
         row["invoices"].append({"id": inv.id, "ref": inv.ref,
                                 "order": inv.order.ref if inv.order_id else None,
                                 "order_id": inv.order_id, "historic": inv.historic,
+                                "has_document": bool(inv.original) if inv.historic else True,
                                 "so_ref": invoice_label(inv), "invoice_date": inv.invoice_date,
                                 "due_date": inv.due_date, "total": _s(inv.total),
                                 "outstanding": _s(out), "overdue_days": max(0, overdue),

@@ -2,7 +2,7 @@
 // money that comes in (one receipt, many invoices, oldest first) and any
 // customer's statement of account prints from here.
 import { Fragment, useEffect, useState } from "react";
-import { api } from "../api.js";
+import { api, apiUpload } from "../api.js";
 import { Btn, Chip, card, inputStyle, td, th } from "../ui.jsx";
 import { fmtDate, fmtMoney } from "./shared.jsx";
 
@@ -199,6 +199,100 @@ function HistoricInvoiceForm({ customers, onSaved, onCancel }) {
   );
 }
 
+// One invoice, opened from the list: what it was for, what has come in
+// against it, and the invoice itself — our PDF, or for an invoice from before
+// Planet the scan of the original, which is attached here (owner 2026-11-30).
+function InvoiceView({ id, onClose, onOrder, onChanged }) {
+  const [inv, setInv] = useState(null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    setInv(null); setError(null);
+    api(`/trading/invoices/${id}`).then(setInv).catch((e) => setError(e.message));
+  }, [id]);
+  async function attach(file) {
+    if (!file) return;
+    setBusy(true); setError(null);
+    try {
+      const fd = new FormData(); fd.append("file", file);
+      const next = await apiUpload(`/trading/invoices/${id}/document`, fd);
+      setInv((cur) => ({ ...cur, ...next })); onChanged?.();
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  }
+  const doc = `/api/v1/trading/invoices/${id}/document`;
+  const fact = (label, value) => (
+    <div style={{ minWidth: 150 }}>
+      <div className="t-sub" style={{ fontSize: 11.5 }}>{label}</div>
+      <div>{value || "—"}</div>
+    </div>);
+  const money = (v) => `${inv.currency} ${fmtMoney(v)}`;
+  return (
+    <div style={{ ...card, marginBottom: 16 }}>
+      <div className="t-page-head">
+        <h3 style={{ margin: 0 }}>Invoice {inv?.ref || ""}{inv?.historic ? <span className="t-sub" style={{ fontWeight: 400 }}> · issued before Planet</span> : null}</h3>
+        <div className="t-tools">
+          {inv?.has_document && <a className="t-btn-link" href={doc} target="_blank" rel="noreferrer">{inv.historic ? "Open the original invoice" : "Open the invoice PDF"}</a>}
+          {inv && !inv.historic && inv.order_id && <button className="t-link" onClick={() => onOrder(inv)}>Go to the order</button>}
+          <button className="t-link" onClick={onClose}>Close</button>
+        </div>
+      </div>
+      {error && <p className="t-note t-note-red">{error}</p>}
+      {!inv ? (error ? null : <p>Loading…</p>) : (
+        <>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "12px 28px", margin: "10px 0 14px" }}>
+            {fact("Customer", <b>{inv.customer_name}</b>)}
+            {fact("Customer TIN", inv.customer_tin)}
+            {fact("Invoice date", fmtDate(inv.invoice_date))}
+            {fact("Due", fmtDate(inv.due_date))}
+            {fact(inv.historic ? "Entered by" : "Issued by", inv.historic
+              ? `${inv.entered_by || "—"}, ${fmtDate(inv.entered_at)}` : inv.issued_by)}
+            {!inv.historic && fact("Order", inv.so_ref)}
+          </div>
+          {inv.description && <p style={{ margin: "0 0 12px" }}>{inv.description}</p>}
+          {inv.lines.length > 0 && (
+            <table className="t-table" style={{ marginBottom: 12 }}>
+              <thead><tr><th style={th}>Item</th><th style={{ ...th, textAlign: "right" }}>Qty</th>
+                <th style={{ ...th, textAlign: "right" }}>Rate</th><th style={{ ...th, textAlign: "right" }}>Amount</th></tr></thead>
+              <tbody>{inv.lines.map((l, i) => (
+                <tr key={i}><td style={td}>{l.description}</td>
+                  <td style={{ ...td, textAlign: "right" }}>{l.qty} {l.uom || ""}</td>
+                  <td style={{ ...td, textAlign: "right" }}>{l.unit_sell != null ? fmtMoney(l.unit_sell) : ""}</td>
+                  <td style={{ ...td, textAlign: "right" }}>{l.amount != null ? fmtMoney(l.amount) : ""}</td></tr>))}</tbody>
+            </table>)}
+          <table className="t-table" style={{ maxWidth: 520 }}>
+            <tbody>
+              <tr><td style={td}>Amount before GST</td><td style={{ ...td, textAlign: "right" }}>{money(inv.subtotal)}</td></tr>
+              <tr><td style={td}>GST{Number(inv.gst_percent) ? ` @ ${Number(inv.gst_percent)}%` : ""}</td><td style={{ ...td, textAlign: "right" }}>{money(inv.gst)}</td></tr>
+              <tr><td style={td}><b>Invoice total</b></td><td style={{ ...td, textAlign: "right" }}><b>{money(inv.total)}</b></td></tr>
+              {Number(inv.advance_applied) > 0 && (
+                <tr><td style={td}>{inv.historic ? "Received before Planet" : "Advance applied"}</td>
+                  <td style={{ ...td, textAlign: "right" }}>− {money(inv.advance_applied)}</td></tr>)}
+              {inv.receipts.map((r, i) => (
+                <tr key={`r${i}`}><td style={td}>Receipt {r.receipt_no} · {fmtDate(r.date)}{r.reference ? ` · ${r.reference}` : ""}</td>
+                  <td style={{ ...td, textAlign: "right" }}>− {money(r.amount)}</td></tr>))}
+              {inv.credit_notes.map((c) => (
+                <tr key={`c${c.id}`}><td style={td}>Credit note {c.ref} · {c.reason}</td>
+                  <td style={{ ...td, textAlign: "right" }}>− {money(c.amount)}</td></tr>))}
+              <tr><td style={td}><b>Still to receive</b></td><td style={{ ...td, textAlign: "right" }}><b>{money(inv.outstanding)}</b></td></tr>
+            </tbody>
+          </table>
+          {inv.historic && (
+            <div style={{ marginTop: 12 }}>
+              {!inv.has_document && <p className="t-sub" style={{ margin: "0 0 6px" }}>
+                This invoice was issued before Planet, so Planet holds its figures but not the document. {inv.can_attach
+                  ? "Attach a scan or photo of the original and it opens from here." : "Finance or the Sales Manager can attach a scan of the original."}</p>}
+              {inv.can_attach && (
+                <label className="t-sub" style={{ display: "inline-flex", gap: 8, alignItems: "center" }}>
+                  {busy ? "Uploading…" : inv.has_document ? "Replace the original (PDF, JPG or PNG):" : "Attach the original (PDF, JPG or PNG):"}
+                  <input type="file" accept=".pdf,.jpg,.jpeg,.png" disabled={busy} onChange={(e) => attach(e.target.files[0])} />
+                </label>)}
+            </div>)}
+        </>
+      )}
+    </div>
+  );
+}
+
 function Statement({ customer, onClose, canSend }) {
   const [range, setRange] = useState({ from: "", to: "" });
   const [st, setSt] = useState(null);
@@ -269,6 +363,7 @@ export default function ReceivablesPage({ open }) {
   const [historic, setHistoric] = useState(false);
   const [statementFor, setStatementFor] = useState(null);
   const [expanded, setExpanded] = useState(null);
+  const [viewing, setViewing] = useState(null);          // an invoice id
 
   function load() {
     api("/trading/receivables").then(setData).catch(() => setData({ customers: [], total: "0" }));
@@ -299,6 +394,8 @@ export default function ReceivablesPage({ open }) {
                      onSaved={() => { setRecording(null); load(); }} onCancel={() => setRecording(null)} />
       )}
       {statementFor && <Statement customer={statementFor} canSend={data.can_receipt} onClose={() => setStatementFor(null)} />}
+      {viewing && <InvoiceView id={viewing} onClose={() => setViewing(null)} onChanged={load}
+                               onOrder={(inv) => open(inv, "invoices")} />}
 
       {data.customers.length === 0 ? <p className="t-empty">Nothing outstanding and no advances held. Every issued invoice is settled.</p> : (
         <table className="t-table">
@@ -327,8 +424,9 @@ export default function ReceivablesPage({ open }) {
                 {expanded === c.customer && c.invoices.map((inv) => (
                   <tr key={inv.id}>
                     <td style={{ ...td, paddingLeft: 28 }}>
-                      {inv.historic ? <b>{inv.ref}</b> : <button className="t-link" onClick={() => open(inv, "invoices")}>{inv.ref}</button>}
+                      <button className="t-link" title="Open this invoice" onClick={() => { setViewing(inv.id); window.scrollTo({ top: 0, behavior: "smooth" }); }}><b>{inv.ref}</b></button>
                       <span className="t-sub"> · {inv.so_ref}{inv.historic ? " · before Planet" : ""} · issued {fmtDate(inv.invoice_date)} · due {fmtDate(inv.due_date)}</span>
+                      {(!inv.historic || inv.has_document) && <> · <a className="t-link" href={`/api/v1/trading/invoices/${inv.id}/document`} target="_blank" rel="noreferrer">{inv.historic ? "original" : "PDF"}</a></>}
                       {inv.historic && data.can_receipt && <> · <button className="t-link" onClick={async () => {
                         const r = window.prompt(`Void ${inv.ref} — why?`); if (!r) return;
                         try { await api(`/trading/invoices/historic/${inv.id}/void`, { method: "POST", body: { reason: r } }); load(); }
