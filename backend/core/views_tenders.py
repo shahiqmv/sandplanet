@@ -187,6 +187,23 @@ def tender_assignees(request):
                      for u in people])
 
 
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def price_help(request):
+    """What the company has paid for a thing: vendors, dates and prices from
+    local purchases and import orders, for the QS pricing a bill."""
+    from . import price_help as ph
+    if not ph.can_use(request.user):
+        return Response({"detail": "Not permitted."}, status=403)
+    try:
+        offset = int(request.GET.get("offset") or 0)
+    except ValueError:
+        offset = 0
+    return Response(ph.search(request.GET.get("q"),
+                              source=request.GET.get("source") or "",
+                              offset=offset))
+
+
 @api_view(["GET", "POST"])
 @permission_classes([IsAuthenticated])
 def tender_list(request):

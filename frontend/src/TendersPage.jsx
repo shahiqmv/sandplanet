@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import Discussion from "./Discussion.jsx";
 import { api, apiDownload, apiUpload } from "./api.js";
+import { PriceLookupButton } from "./PriceLookup.jsx";
 import BoqPanel from "./BoqPanel.jsx";
 import { Btn, Chip, buttonStyle, card, ghostButton, inputStyle, td, th }
   from "./ui.jsx";
@@ -99,6 +100,7 @@ export default function TendersPage({ me, sites }) {
                  onChange={(e) => setOnlyOpen(e.target.checked)} />
           Hide awarded, lost &amp; withdrawn
         </label>
+        <PriceLookupButton me={me} />
         {can && !adding && (
           <button style={buttonStyle} onClick={() => setAdding(true)}>
             ➕ Open an enquiry</button>)}

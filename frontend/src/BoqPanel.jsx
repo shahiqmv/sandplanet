@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api, apiUpload } from "./api.js";
+import { PriceLookupButton } from "./PriceLookup.jsx";
 import { QuoteForm } from "./TendersPage.jsx";
 import { Chip, Eyebrow, buttonStyle, card, ghostButton, inputStyle, td, th }
   from "./ui.jsx";
@@ -240,6 +241,7 @@ export default function BoqPanel({ projectId, project, me, base }) {
         {canEdit && (
           <div style={{ marginLeft: "auto", display: "flex", gap: 8,
                         flexWrap: "wrap" }}>
+            <PriceLookupButton me={me} style={{ padding: "4px 12px" }} />
             {!isUnit && (
               <a href={`/api/v1${root}/boq/template`}
                  style={{ ...ghostButton, textDecoration: "none",
@@ -359,7 +361,7 @@ export default function BoqPanel({ projectId, project, me, base }) {
           <BoqTable boq={boq} working={onTender}
                     onWork={canEdit || onTender ? setWorkItem : null} />
           {workItem && (
-            <WorkingsModal root={root} boq={boq} item={workItem}
+            <WorkingsModal root={root} boq={boq} item={workItem} me={me}
                            canEdit={canEdit}
                            onClose={() => setWorkItem(null)}
                            onSaved={(b) => { setBoq(b); setWorkItem(null); }} />)}
@@ -1013,7 +1015,7 @@ const blankRow = (kind = "MATERIAL") => ({ kind, description: "", qty: "",
                                            unit: "", rate: "", waste: "",
                                            quote_id: "" });
 
-function WorkingsModal({ root, boq, item, canEdit, onClose, onSaved }) {
+function WorkingsModal({ root, boq, item, me, canEdit, onClose, onSaved }) {
   const [rows, setRows] = useState(null);
   const [mm, setMm] = useState("");
   const [lm, setLm] = useState("");
@@ -1112,6 +1114,9 @@ function WorkingsModal({ root, boq, item, canEdit, onClose, onSaved }) {
             per {item.unit || "unit"} · {fmt(item.qty)} {item.unit} in the bill ·
             internal, never prints</span>
           <span style={{ marginLeft: "auto", display: "flex", gap: 6 }}>
+            {/* what a resource has cost us before, while its rate is typed */}
+            <PriceLookupButton me={me}
+                               style={{ padding: "3px 10px", fontSize: 12 }} />
             {canEdit && (
               <button style={{ ...ghostButton, padding: "3px 10px", fontSize: 12 }}
                       onClick={() => setCopying(!copying)}>⧉ Copy working from…</button>)}

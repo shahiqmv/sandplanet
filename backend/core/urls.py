@@ -266,6 +266,8 @@ urlpatterns = [
     path("tenders", tenders_api.tender_list, name="tenders"),
     path("tenders/assignees", tenders_api.tender_assignees,
          name="tender-assignees"),
+    path("tenders/price-help", tenders_api.price_help,
+         name="tender-price-help"),
     path("tenders/<int:pk>", tenders_api.tender_detail, name="tender-detail"),
     # The offer's priced bill — the same BOQ the project will inherit. These
     # must precede the catch-all action route below or "boq" is read as one.
