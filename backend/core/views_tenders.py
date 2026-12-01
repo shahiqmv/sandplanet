@@ -512,6 +512,41 @@ def tender_submission_pdf(request, pk):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+def tender_submission_xlsx(request, pk):
+    """The same pack as a workbook, for the client's own workings — the bill
+    above all, with its amounts as formulas.
+
+    Not before a signatory has cleared the offer. The draft PDF is there for
+    the approvers to read and says DRAFT across every page; a workbook cannot
+    carry a mark nobody can delete, so there is no draft of it to hand out
+    (owner 2026-12-01).
+    """
+    from django.http import HttpResponse
+
+    from . import tender_export
+    if not svc.can_view(request.user):
+        return Response({"detail": "Not permitted."}, status=403)
+    t, err = _boq_target(request, pk, writing=False)
+    if err:
+        return err
+    if t.document.current_revision is None:
+        return Response({"detail": "There is nothing to submit yet."},
+                        status=400)
+    if not svc.cleared_for_issue(t):
+        return Response({"detail": (
+            "The Excel version is available once a signatory has cleared "
+            "this offer. Until then the draft pack (PDF) is the preview.")},
+            status=400)
+    rev = t.document.current_revision.rev_label
+    resp = HttpResponse(tender_export.pack_workbook(t),
+                        content_type=tender_export.XLSX)
+    resp["Content-Disposition"] = (
+        f'attachment; filename="{t.document.ref}-{rev}-submission.xlsx"')
+    return resp
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
 def tender_boq_template(request, pk):
     """The same blank pricing sheet a project hands out."""
     from django.http import HttpResponse
@@ -730,6 +765,33 @@ def tender_query_pdf(request, pk, query_id):
                         status=500)
     resp = HttpResponse(pdf, content_type="application/pdf")
     resp["Content-Disposition"] = f'inline; filename="{q.ref}.pdf"'
+    return resp
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def tender_query_xlsx(request, pk, query_id):
+    """The TQ as a workbook: a cover, and the questions with a column for
+    the client to type each response in. Some clients would rather answer
+    in a sheet than write on a PDF (owner 2026-12-01)."""
+    from django.http import HttpResponse
+
+    from . import tender_export
+    if not svc.can_view(request.user):
+        return Response({"detail": "Not permitted."}, status=403)
+    t, err = _boq_target(request, pk, writing=False)
+    if err:
+        return err
+    q = t.queries.filter(pk=query_id).first()
+    if q is None:
+        return Response({"detail": "That query is not on this tender."},
+                        status=404)
+    if not q.items.exists():
+        return Response({"detail": "This query has no questions yet."},
+                        status=400)
+    resp = HttpResponse(tender_export.query_workbook(q),
+                        content_type=tender_export.XLSX)
+    resp["Content-Disposition"] = f'attachment; filename="{q.ref}.xlsx"'
     return resp
 
 

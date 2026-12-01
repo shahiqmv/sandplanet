@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import Discussion from "./Discussion.jsx";
-import { api, apiUpload } from "./api.js";
+import { api, apiDownload, apiUpload } from "./api.js";
 import BoqPanel from "./BoqPanel.jsx";
 import { Btn, Chip, buttonStyle, card, ghostButton, inputStyle, td, th }
   from "./ui.jsx";
@@ -499,6 +499,7 @@ function TenderDetail({ id, me, onClose }) {
 function Offer({ t, can, live, current, busy, act, value, setValue, note,
                  setNote, refText, setRef, me }) {
   const [people, setPeople] = useState([]);
+  const [xlsErr, setXlsErr] = useState(null);
   useEffect(() => {
     if (!can) return;
     // Its own endpoint: the user list is admin-only, and a QS assigning a
@@ -550,6 +551,23 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
           <span style={{ fontSize: 12, color: "var(--muted)", marginLeft: 8 }}>
             Marked "Draft — not cleared for issue" on every page until a
             signatory clears it.</span>)}
+      </p>
+      {/* The same pack as a workbook, for the client's own workings. Only
+          once cleared: a sheet cannot carry a draft mark nobody can delete. */}
+      <p style={{ margin: "6px 0 0", fontSize: 13 }}>
+        {t.pack_cleared
+          ? <a href="#" onClick={(e) => { e.preventDefault();
+              setXlsErr(null);
+              apiDownload(`/tenders/${t.id}/submission.xlsx`)
+                .catch((x) => setXlsErr(x.message)); }}>
+              ⬇ Excel version ({current?.rev_label || "R0"}) — cover, summary,
+              terms and the bill, for the client's workings</a>
+          : <span style={{ fontSize: 12, color: "var(--muted)" }}>
+              The Excel version of the pack is available once a signatory
+              has cleared the offer.</span>}
+        {xlsErr && (
+          <span style={{ color: "#c0392b", fontSize: 12.5, marginLeft: 8 }}>
+            {xlsErr}</span>)}
       </p>
 
       {can && (
@@ -959,6 +977,7 @@ function Queries({ t, can, busy, act }) {
   const [q, setQ] = useState({ question: "", reference: "" });
   const [answering, setAnswering] = useState(null);
   const [ans, setAns] = useState("");
+  const [xlsErr, setXlsErr] = useState(null);
 
   return (
     <div>
@@ -972,6 +991,9 @@ function Queries({ t, can, busy, act }) {
       {(t.queries || []).length === 0 && (
         <p style={{ fontSize: 12.5, color: "var(--muted)", margin: 0 }}>
           None raised.</p>)}
+      {xlsErr && (
+        <p style={{ color: "#c0392b", fontSize: 12.5, margin: "0 0 6px" }}>
+          {xlsErr}</p>)}
 
       {(t.queries || []).map((qq) => (
         <div key={qq.id} style={{ borderTop: "1px solid var(--sp-border)",
@@ -988,9 +1010,17 @@ function Queries({ t, can, busy, act }) {
             {qq.client_ref && (
               <span style={{ fontSize: 12, color: "var(--muted)" }}>
                 their ref {qq.client_ref}</span>)}
-            <a href={`/api/v1/tenders/${t.id}/queries/${qq.id}.pdf`}
-               target="_blank" rel="noreferrer"
-               style={{ fontSize: 12, marginLeft: "auto" }}>⬇ Sheet</a>
+            <span style={{ fontSize: 12, marginLeft: "auto", display: "flex",
+                           gap: 10 }}>
+              <a href={`/api/v1/tenders/${t.id}/queries/${qq.id}.pdf`}
+                 target="_blank" rel="noreferrer">⬇ PDF</a>
+              {/* for a client who would rather type the answers in */}
+              {(qq.items || []).length > 0 && (
+                <a href="#" onClick={(e) => { e.preventDefault();
+                  setXlsErr(null);
+                  apiDownload(`/tenders/${t.id}/queries/${qq.id}.xlsx`)
+                    .catch((x) => setXlsErr(x.message)); }}>⬇ Excel</a>)}
+            </span>
           </div>
 
           {(qq.items || []).map((it) => (
