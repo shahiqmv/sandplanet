@@ -8,17 +8,36 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
 from . import petty_cash
-from .models import (PettyCashFloat, Site, User,
+from .models import (EmployeeSiteAllocation, PettyCashFloat, Site, User,
                      UserSiteAllocation)
 from .permissions import scoped_site_ids
 
 LIVE = ("RECORDED", "APPROVED")
 
 
+def _office_candidates(site):
+    """Who could be the caretaker of the Head Office float: anyone in the
+    office with a login — a Head Office role, a user posted to the office,
+    or the login of a member of the office staff. It has no site team to
+    draw from."""
+    from django.db.models import Q
+    posted = UserSiteAllocation.objects.filter(
+        site=site, to_date__isnull=True).values_list("user_id", flat=True)
+    staff = EmployeeSiteAllocation.objects.filter(
+        site=site, to_date__isnull=True).values_list("employee_id", flat=True)
+    users = User.objects.filter(is_active=True).filter(
+        Q(role__in=User.HO_ROLES) | Q(id__in=posted)
+        | Q(employee_id__in=staff)).order_by("full_name")
+    return [{"id": u.id, "full_name": u.full_name or u.username,
+             "role": u.role} for u in users]
+
+
 def _custodian_candidates(site):
     """Site-based staff currently allocated to the site who could hold the
     float — the Site Admin (§6B.1), or the Site Engineer / PM where no admin
-    is allocated yet."""
+    is allocated yet. At Head Office, the office's users."""
+    if site.is_head_office:
+        return _office_candidates(site)
     ids = UserSiteAllocation.objects.filter(
         site=site, to_date__isnull=True,
         user__role__in=("SITE_ADMIN", "SITE_ENGINEER", "PM")).values_list(
@@ -45,10 +64,23 @@ def _is_custodian(user, fl):
     return user.role == "ADMIN" or (fl and user.id == fl.custodian_id)
 
 
-def _is_site_pm(user, site):
-    if user.role == "ADMIN":
-        return True
-    return site.is_current_pm(user)          # any co-PM of the site
+def _can_approve(user, fl):
+    return petty_cash.can_approve(user, fl)   # the site PM; the office accountant
+
+
+def _approver_says(fl):
+    """Who to send someone to when the step is not theirs."""
+    label = petty_cash.approver_label(fl)
+    return label[0].upper() + label[1:]
+
+
+def _for_user(summary, fl, user):
+    """What this person may do on the float — the screen follows it, so the
+    office accountant, who is not a PM, is offered Approve."""
+    return {**summary,
+            "can_record": _is_custodian(user, fl),
+            "can_approve": _can_approve(user, fl),
+            "can_setup": user.role in ("FINANCE", "ADMIN")}
 
 
 def _float_summary(fl):
@@ -61,6 +93,8 @@ def _float_summary(fl):
         "site_id": fl.site_id, "site_code": fl.site.code,
         "imprest": fl.imprest_amount, "custodian": fl.custodian.full_name,
         "custodian_id": fl.custodian_id, "trigger_pct": fl.trigger_pct,
+        "is_head_office": fl.site.is_head_office,
+        "approver": petty_cash.approver_label(fl),
         "per_txn_cap": fl.per_txn_cap, "cash_in_hand": cih,
         "trigger_amount": trigger_amount, "needs_replenish": cih <= trigger_amount,
         "cycle_no": cyc.cycle_no, "cycle_status": cyc.status,
@@ -103,17 +137,31 @@ def petty_cash_float(request, site_id):
         if imprest <= 0:
             return Response({"detail": "Imprest amount must be positive."},
                             status=400)
+        if site.is_head_office:
+            # The accountant approves the office's expenses, so whoever
+            # approves cannot also be the caretaker holding the cash.
+            others = [u for u in petty_cash.office_approvers()
+                      if u.id != custodian.id]
+            if not others:
+                return Response({"detail": (
+                    f"{custodian.full_name or custodian.username} is the one "
+                    "who approves the office's petty cash, so cannot also "
+                    "hold it — pick someone else in the office as "
+                    "caretaker.")}, status=400)
         fl = petty_cash.setup_float(
             site, imprest, custodian,
             trigger_pct=request.data.get("trigger_pct", 30),
             per_txn_cap=request.data.get("per_txn_cap", 1500))
-        return Response({"configured": True, **_float_summary(fl)})
+        return Response({"configured": True,
+                         **_for_user(_float_summary(fl), fl, request.user)})
+    office = {"is_head_office": site.is_head_office,
+              "can_setup": request.user.role in ("FINANCE", "ADMIN")}
     if fl is None:
-        return Response({"configured": False,
+        return Response({"configured": False, **office,
                          "custodian_candidates": _custodian_candidates(site)})
     return Response({"configured": True,
                      "custodian_candidates": _custodian_candidates(site),
-                     **_float_summary(fl)})
+                     **_for_user(_float_summary(fl), fl, request.user)})
 
 
 @api_view(["GET", "POST"])
@@ -138,7 +186,7 @@ def petty_cash_entries(request, site_id):
         return Response(_entry_info(entry), status=201)
     cyc = petty_cash.current_cycle(fl)
     return Response({
-        "summary": _float_summary(fl),
+        "summary": _for_user(_float_summary(fl), fl, request.user),
         "entries": [_entry_info(e) for e in cyc.entries.all()],
     })
 
@@ -151,9 +199,13 @@ def petty_cash_approve(request, site_id):
     fl = PettyCashFloat.objects.filter(site=site).first()
     if fl is None:
         return Response({"detail": "No float set up."}, status=404)
-    if not _is_site_pm(request.user, site):
-        return Response({"detail": "The site PM approves petty cash "
-                                   "entries."}, status=403)
+    if not _can_approve(request.user, fl):
+        return Response({"detail": f"{_approver_says(fl)} approves petty "
+                                   "cash entries"
+                                   + (", not the caretaker holding the cash."
+                                      if request.user.id == fl.custodian_id
+                                      and site.is_head_office else ".")},
+                        status=403)
     ids = request.data.get("entry_ids") or []
     n = petty_cash.approve_entries(fl, ids, request.user)
     return Response({"approved": n, "summary": _float_summary(fl)})
@@ -167,8 +219,8 @@ def petty_cash_replenish(request, site_id):
     fl = PettyCashFloat.objects.filter(site=site).first()
     if fl is None:
         return Response({"detail": "No float set up."}, status=404)
-    if not (_is_custodian(request.user, fl) or _is_site_pm(request.user, site)):
-        return Response({"detail": "The custodian or PM requests "
+    if not (_is_custodian(request.user, fl) or _can_approve(request.user, fl)):
+        return Response({"detail": "The custodian or the approver requests "
                                    "replenishment."}, status=403)
     doc, err = petty_cash.request_replenishment(fl, request.user)
     if err:
@@ -185,9 +237,9 @@ def petty_cash_reconcile(request, site_id):
     fl = PettyCashFloat.objects.filter(site=site).first()
     if fl is None:
         return Response({"detail": "No float set up."}, status=404)
-    if not (_is_custodian(request.user, fl) or _is_site_pm(request.user, site)):
-        return Response({"detail": "The custodian or PM reconciles the "
-                                   "float."}, status=403)
+    if not (_is_custodian(request.user, fl) or _can_approve(request.user, fl)):
+        return Response({"detail": "The custodian or the approver reconciles "
+                                   "the float."}, status=403)
     try:
         counted = request.data.get("counted_cash")
     except (TypeError, ValueError):

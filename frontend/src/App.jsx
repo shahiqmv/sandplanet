@@ -211,6 +211,11 @@ const NAV_GROUPS = [
                                              "ADMIN"]],
            ["payables", "Payables", ["FINANCE", "ADMIN", "SIGNATORY"]],
            ["ho-cleanup", "HO Cost Cleanup", ["FINANCE", "ADMIN"]],
+           // The office's own float: the accountant approves, anyone in the
+           // office can be its caretaker (owner 2026-12-01). Roles spelled
+           // out — every one is already in this group, so nothing widens.
+           ["ho-petty-cash", "Head Office Petty Cash",
+            ["FINANCE", "ADMIN", "SIGNATORY", "DIRECTOR", "PA"]],
            ["import-payments", "International Payables", ["FINANCE", "ADMIN",
                                                    "SIGNATORY"]],
            ["receivables", "Receivables", ["FINANCE", "DIRECTOR", "ADMIN",
@@ -1536,6 +1541,13 @@ export default function App() {
           )}
           {!docView && !openSite && me.is_ho && hoPage === "ho-cleanup" && (
             <HoCleanupPage me={me} onOpenDoc={openDoc} />
+          )}
+          {!docView && !openSite && me.is_ho && hoPage === "ho-petty-cash" && (
+            sites.find((x) => x.is_head_office)
+              ? <PettyCashPage site={sites.find((x) => x.is_head_office)}
+                               me={me} onOpenDoc={openDoc} />
+              : <p style={{ color: "var(--muted)" }}>
+                  No Head Office record is set up.</p>
           )}
           {!docView && !openSite && me.is_ho && hoPage === "my-pyr" && (
             <MyPaymentRequests me={me} onOpenDoc={openDoc} />

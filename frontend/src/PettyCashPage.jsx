@@ -29,11 +29,13 @@ export default function PettyCashPage({ site, me, onOpenDoc, onClose }) {
   const [explanation, setExplanation] = useState("");
   const [setupF, setSetupF] = useState({ imprest_amount: "", custodian_id: "",
                                          trigger_pct: 30, per_txn_cap: 1500 });
+  const [fl, setFloat] = useState(null);
 
   const load = () => {
     setError(null);
     api(`/petty-cash/${site.id}`).then((fl) => {
       setCandidates(fl.custodian_candidates || []);
+      setFloat(fl);
       if (!fl.configured) { setNotConfigured(true); setData(null); return; }
       setNotConfigured(false);
       api(`/petty-cash/${site.id}/entries`).then(setData)
@@ -48,9 +50,14 @@ export default function PettyCashPage({ site, me, onOpenDoc, onClose }) {
 
   const s = data?.summary;
   const entries = data?.entries || [];
-  const isCustodian = me.role === "ADMIN" || (s && me.id === s.custodian_id);
-  const isPM = ["PM", "ADMIN"].includes(me.role);
-  const isFinance = ["FINANCE", "ADMIN"].includes(me.role);
+  // What this person may do comes from the server: at Head Office the one
+  // who approves is the accountant, not a PM, and the caretaker can be anyone
+  // in the office — neither can be read off a role here.
+  const office = !!(fl?.is_head_office ?? site.is_head_office);
+  const isCustodian = s ? !!s.can_record : false;
+  const isPM = s ? !!s.can_approve : false;
+  const isFinance = fl?.can_setup ?? ["FINANCE", "ADMIN"].includes(me.role);
+  const keeper = office ? "caretaker" : "custodian";
   const recorded = entries.filter((e) => e.status === "RECORDED");
   const pickedIds = Object.keys(picked).filter((k) => picked[k]).map(Number);
 
@@ -106,9 +113,11 @@ export default function PettyCashPage({ site, me, onOpenDoc, onClose }) {
     <div style={{ display: "flex", alignItems: "baseline", gap: 12,
                   flexWrap: "wrap" }}>
       <h2 style={{ margin: 0, color: "var(--navy)", fontSize: 17 }}>
-        Petty Cash — {site.code}</h2>
-      <button onClick={onClose}
-              style={{ ...ghostButton, marginLeft: "auto" }}>← Back</button>
+        Petty Cash — {office ? "Head Office" : site.code}</h2>
+      {onClose && (
+        <button onClick={onClose}
+                style={{ ...ghostButton, marginLeft: "auto" }}>← Back</button>
+      )}
     </div>
   );
 
@@ -118,14 +127,15 @@ export default function PettyCashPage({ site, me, onOpenDoc, onClose }) {
         {header}
         {error && <p style={{ color: "var(--red-fg)" }}>{error}</p>}
         <p style={{ color: "var(--muted)", fontSize: 14, marginTop: 12 }}>
-          No petty cash float is set up for this site yet.
+          No petty cash float is set up for {office ? "Head Office"
+            : "this site"} yet.
         </p>
         {isFinance ? (
-          <SetupForm setupF={setupF} setSetupF={setSetupF}
+          <SetupForm setupF={setupF} setSetupF={setSetupF} office={office}
                      onSave={saveSetup} busy={busy} candidates={candidates} />
         ) : (
           <p style={{ fontSize: 13 }}>Finance sets up the imprest float and
-            names the custodian.</p>
+            names the {keeper}.</p>
         )}
       </section>
     );
@@ -151,7 +161,9 @@ export default function PettyCashPage({ site, me, onOpenDoc, onClose }) {
         <div style={{ fontSize: 13, color: "var(--muted)" }}>
           Imprest MVR {money(s.imprest)} · trigger {s.trigger_pct}%
           (MVR {money(s.trigger_amount)})<br />
-          Custodian {s.custodian} · cap MVR {money(s.per_txn_cap)} / txn<br />
+          {office ? "Caretaker" : "Custodian"} {s.custodian} · cap MVR{" "}
+          {money(s.per_txn_cap)} / txn<br />
+          Expenses approved by {s.approver}<br />
           Cycle {s.cycle_no} · <StatusChip status={s.cycle_status} />
         </div>
         {s.needs_replenish && (
@@ -182,8 +194,15 @@ export default function PettyCashPage({ site, me, onOpenDoc, onClose }) {
             Replenish (claim MVR {money(s.approved_unreimbursed)})</Btn>
         )}
         {isFinance && (
-          <button onClick={() => setPanel(panel === "setup" ? null : "setup")}
-                  style={ghostButton}>Edit float</button>
+          <button style={ghostButton}
+                  onClick={() => {
+                    // open on what is set, not on a blank form
+                    setSetupF({ imprest_amount: s.imprest,
+                                custodian_id: s.custodian_id,
+                                trigger_pct: s.trigger_pct,
+                                per_txn_cap: s.per_txn_cap });
+                    setPanel(panel === "setup" ? null : "setup");
+                  }}>Edit float</button>
         )}
       </div>
 
@@ -253,10 +272,10 @@ export default function PettyCashPage({ site, me, onOpenDoc, onClose }) {
                              trigger_pct: s.trigger_pct,
                              per_txn_cap: s.per_txn_cap }}
                    setSetupF={setSetupF} onSave={saveSetup} busy={busy}
-                   candidates={candidates} />
+                   candidates={candidates} office={office} />
       )}
 
-      {/* PM approval bar */}
+      {/* Approval bar: the site PM; at Head Office, the accountant */}
       {isPM && recorded.length > 0 && (
         <div style={{ display: "flex", alignItems: "center", gap: 12,
                       margin: "6px 0" }}>
@@ -330,7 +349,8 @@ const formBox = { border: "1px solid var(--line)", borderRadius: 8,
                   padding: 12, marginBottom: 12, background: "var(--sand)" };
 const lbl = { fontSize: 13, display: "flex", flexDirection: "column" };
 
-function SetupForm({ setupF, setSetupF, onSave, busy, candidates = [] }) {
+function SetupForm({ setupF, setSetupF, onSave, busy, candidates = [],
+                     office = false }) {
   const set = (k, v) => setSetupF({ ...setupF, [k]: v });
   return (
     <div style={formBox}>
@@ -339,7 +359,7 @@ function SetupForm({ setupF, setSetupF, onSave, busy, candidates = [] }) {
           <input type="number" value={setupF.imprest_amount} style={inputStyle}
                  onChange={(e) => set("imprest_amount", e.target.value)} />
         </label>
-        <label style={lbl}>Custodian
+        <label style={lbl}>{office ? "Caretaker (holds the cash)" : "Custodian"}
           <select value={setupF.custodian_id} style={inputStyle}
                   onChange={(e) => set("custodian_id", e.target.value)}>
             <option value="">— select —</option>
@@ -357,6 +377,11 @@ function SetupForm({ setupF, setSetupF, onSave, busy, candidates = [] }) {
                  onChange={(e) => set("per_txn_cap", e.target.value)} />
         </label>
       </div>
+      {office && (
+        <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "8px 0 0" }}>
+          Anyone in the office can be the caretaker. The accountant approves
+          the expenses, so the caretaker is someone else.</p>
+      )}
       <Btn variant="primary" disabled={busy} onClick={onSave}
            style={{ marginTop: 8 }}>Save float</Btn>
     </div>

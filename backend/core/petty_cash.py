@@ -4,6 +4,14 @@ One fixed float per site, held by a named custodian. Expenses are recorded
 by the custodian, PM-approved (posting Incurred cost once), and reimbursed
 when the cycle's replenishment PYR is paid. The replenishment PYR carries
 the Paid leg, so each expense is counted once, not twice (§6C.3.3).
+
+Head Office keeps a float the same way (owner 2026-12-01). It has no site
+team and no PM, which is all the float was ever built around, so the office
+could not have one. There the accountant is in charge — approves the
+expenses — and anyone in the office can be the caretaker holding the cash,
+but never the one approving it. The replenishment goes on the Head-Office
+chain: straight to a payment voucher for the signatory, like every other
+office payment.
 """
 from datetime import date
 from decimal import Decimal
@@ -24,6 +32,37 @@ LIVE_ENTRY = ("RECORDED", "APPROVED")
 
 
 # ---- Float + cycle --------------------------------------------------------
+
+def office_approvers(fl=None):
+    """Who approves the Head Office float's expenses: whoever holds the
+    Accountant access. Where nobody holds it (a company with no accountant
+    yet), a Finance user does, so the float is never left with no one to
+    approve it. Never the float's own custodian."""
+    from .models import User
+    from .vouchers import accountants
+    people = accountants() or list(
+        User.objects.filter(is_active=True, role="FINANCE"))
+    return [u for u in people if fl is None or u.id != fl.custodian_id]
+
+
+def can_approve(user, fl):
+    """Who approves a float's expenses: the site's PM (any co-PM); at Head
+    Office, the accountant."""
+    if user.role == "ADMIN":
+        return True
+    if fl.site.is_head_office:
+        return any(u.id == user.id for u in office_approvers(fl))
+    return fl.site.is_current_pm(user)
+
+
+def approver_label(fl):
+    if not fl.site.is_head_office:
+        return "the site PM"
+    from .models import User
+    names = [u.full_name or u.username for u in User.objects.filter(
+        id__in=[u.id for u in office_approvers(fl)]).order_by("full_name")]
+    return "the accountant" + (f" ({', '.join(names)})" if names else "")
+
 
 def setup_float(site, imprest_amount, custodian, trigger_pct=30,
                 per_txn_cap=1500):
@@ -164,8 +203,8 @@ def request_replenishment(fl, user):
         return None, "A replenishment has already been requested."
     approved = list(cyc.entries.filter(status="APPROVED"))
     if not approved:
-        return None, ("No approved expenses to claim — a PM must approve "
-                      "the entries first.")
+        return None, ("No approved expenses to claim — "
+                      f"{approver_label(fl)} approves the entries first.")
     total = sum((e.amount for e in approved), Decimal("0"))
     schedule = [{"date": str(e.entry_date), "amount": str(e.amount),
                  "cost_head": e.cost_head.name, "payee": e.payee,
@@ -190,11 +229,18 @@ def request_replenishment(fl, user):
                      "petty_cash_cycle": cyc.cycle_no}, created_by=user)
         doc.current_revision = revision
         doc.save(update_fields=["current_revision"])
+        office = fl.site.is_head_office
         PaymentRequest.objects.create(
             document=doc, payment_type="PETTY_CASH_REPLENISH",
             cost_head=overheads, payee=f"Petty cash float — {fl.site.code}",
             payment_method="BANK", currency="MVR", amount_requested=total,
-            purpose=(f"Replenish the site petty-cash float (cycle "
+            # A site's replenishment waits for its PM. The office has none:
+            # its expenses were approved one by one by the accountant, so
+            # the top-up goes on the Head-Office chain, which clears to a
+            # payment voucher for the signatory.
+            origin="FINANCE" if office else "SITE",
+            purpose=(f"Replenish the {'Head Office' if office else 'site'} "
+                     f"petty-cash float (cycle "
                      f"{cyc.cycle_no}): {len(approved)} approved expenses."),
             has_supporting_doc=True, petty_cash_cycle=cyc)
         cyc.status = "REQUESTED"

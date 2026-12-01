@@ -98,14 +98,16 @@ export default function SiteDashboard({ site, me, project, onNewDpr, onNewMr,
       <section style={card}>
         <Eyebrow>Head Office · {site.code}</Eyebrow>
         <p style={{ color: "var(--muted)", fontSize: 13, marginTop: 6 }}>
-          Head Office is an office-staff record, not a project — only
-          attendance is kept here.</p>
+          Head Office is an office-staff record, not a project — attendance
+          and the office's petty cash are kept here.</p>
         <div style={{ display: "flex", gap: 8, marginTop: 10,
                       flexWrap: "wrap" }}>
           <Btn variant="primary" onClick={onAttendance}>
             <Icon name="clock" />Attendance</Btn>
           <Btn variant="secondary" onClick={onWorkforce}>
             <Icon name="users" />Staff</Btn>
+          <Btn variant="secondary" onClick={onPettyCash}>
+            <Icon name="wallet" />Petty Cash</Btn>
         </div>
       </section>
     );
