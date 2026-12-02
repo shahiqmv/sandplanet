@@ -60,7 +60,7 @@ const kept = { scope: null, data: null, status: "open", voStatus: "open",
                dueKind: "all", projectId: "", q: "", closed: false };
 
 export default function CommercialPage({ view, onGo, onOpenProject,
-                                         onOpenTender }) {
+                                         onOpenTender, onOpenInvoice }) {
   const [scope, setScope] = useState(readScope);
   const [data, setData] = useState(
     kept.scope === scope ? kept.data : null);
@@ -123,7 +123,7 @@ export default function CommercialPage({ view, onGo, onOpenProject,
     return <ClaimsRegister data={data} switcher={switcher} busy={busy}
       status={status} setStatus={setStatus} projectId={projectId}
       setProjectId={setProjectId} q={q} setQ={setQ}
-      onOpenProject={onOpenProject} />;
+      onOpenProject={onOpenProject} onOpenInvoice={onOpenInvoice} />;
   }
   if (view === "variations") {
     return <VariationsRegister data={data} switcher={switcher} busy={busy}
@@ -354,7 +354,8 @@ function Home({ data, switcher, busy, q, setQ, closed, setClosed, toClaims,
 }
 
 function ClaimsRegister({ data, switcher, busy, status, setStatus, projectId,
-                          setProjectId, q, setQ, onOpenProject }) {
+                          setProjectId, q, setQ, onOpenProject,
+                          onOpenInvoice }) {
   const term = q.trim().toLowerCase();
   const wanted = (c) => status === "all" ? true
     : status === "open" ? OPEN.includes(c.status) : c.status === status;
@@ -492,7 +493,17 @@ function ClaimsRegister({ data, switcher, busy, status, setStatus, projectId,
                                fontWeight: 700 }}>
                     {c.currency} {money(c.total)}</td>
                   <td style={{ ...td, whiteSpace: "nowrap", fontSize: 12.5 }}>
-                    {c.invoice_no || "—"}</td>
+                    {/* the invoice itself, in Receivables — for those who
+                        may read it; the row still opens the claim */}
+                    {c.invoice_no && onOpenInvoice
+                      && ["CERTIFIED", "PAID"].includes(c.status) ? (
+                      <a href="#" title="Open the invoice in Receivables"
+                         style={{ color: "var(--navy)", fontWeight: 600 }}
+                         onClick={(e) => { e.preventDefault();
+                                           e.stopPropagation();
+                                           onOpenInvoice(c.id); }}>
+                        {c.invoice_no}</a>
+                    ) : (c.invoice_no || "—")}</td>
                 </tr>))}
                 </Fragment>))}
               {sorted.length === 0 && (

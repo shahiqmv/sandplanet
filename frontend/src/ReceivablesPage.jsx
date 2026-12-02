@@ -25,10 +25,18 @@ const TABS = [["aging", "Aging analysis"], ["invoices", "Invoices"],
 // Client receivables — invoice due dates, aging buckets, per-client statements
 // and official receipts over the certified claims (IPCs). Finance / QS /
 // Director.
-export default function ReceivablesPage({ me }) {
-  const [tab, setTab] = useState("aging");
+export default function ReceivablesPage({ me, initialTab, initialInvoice,
+                                          onOpened }) {
+  // Opened as "Invoices" from the Commercial menu it starts on the
+  // register; with an invoice asked for (a claim's, from the claims
+  // register) it opens that invoice over it.
+  const [tab, setTab] = useState(
+    initialTab || (initialInvoice ? "invoices" : "aging"));
   // The invoice opened from any tab: {source: "claim" | "manual", id}
-  const [openInv, setOpenInv] = useState(null);
+  const [openInv, setOpenInv] = useState(initialInvoice || null);
+  // asked for once: forgotten, so the menu does not reopen it
+  useEffect(() => { if (initialInvoice) onOpened?.(); },
+            []); // eslint-disable-line react-hooks/exhaustive-deps
   const canReceipt = RECEIPT_ROLES.includes(me.role);
   const canManual = MANUAL_ROLES.includes(me.role);
   return (

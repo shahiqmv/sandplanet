@@ -112,6 +112,11 @@ const IMPORT_CHAIN = ["HO_PURCHASING", "DIRECTOR", "FINANCE", "ADMIN", "QS",
 // added; a PM reads their own sites (the server draws that line).
 const COMMERCIAL = ["QS", "DIRECTOR", "ADMIN", "SIGNATORY", "PM",
                     "ACCOUNTANT"];
+const COMMERCIAL_MONEY = ["QS", "DIRECTOR", "ADMIN", "SIGNATORY",
+                          "ACCOUNTANT"];
+// who the server lets read Receivables (views_receivables.RECEIVABLE_ROLES)
+const RECEIVABLE_ROLES = ["FINANCE", "DIRECTOR", "ADMIN", "QS", "PA",
+                          "SIGNATORY"];
 const COMMERCIAL_PAGES = ["commercial", "claims-register",
                           "variations-register", "commercial-deadlines"];
 const NAV_GROUPS = [
@@ -167,6 +172,12 @@ const NAV_GROUPS = [
            ["claims-register", "Claims", COMMERCIAL],
            ["variations-register", "Variations", COMMERCIAL],
            ["commercial-deadlines", "Deadlines", COMMERCIAL],
+           // What the claims turn into: the QS raises the invoices and
+           // knows why one is unpaid (owner 2026-12-02). Only for those
+           // who could already open Receivables — a PM cannot, and the
+           // page shows every site's debtors.
+           ["receivables", "Receivables", COMMERCIAL_MONEY],
+           ["invoice-register", "Invoices", COMMERCIAL_MONEY],
            // Offers, before there is a project to put them on. A site PM
            // sees their own site's enquiries — they walked the job (owner
            // 2026-09-08).
@@ -237,8 +248,10 @@ const NAV_GROUPS = [
             ["FINANCE", "ADMIN", "SIGNATORY", "DIRECTOR", "PA"]],
            ["import-payments", "International Payables", ["FINANCE", "ADMIN",
                                                    "SIGNATORY"]],
+           // The QS reaches it from Commercial; it was the only page
+           // they had here.
            ["receivables", "Receivables", ["FINANCE", "DIRECTOR", "ADMIN",
-                                           "QS", "PA", "SIGNATORY"]],
+                                           "PA", "SIGNATORY"]],
            // The chart every posting lands on. Finance and Admin edit it;
            // the Director and a signatory read it (owner 2026-09-07).
            ["cost-heads", "Cost Heads", ["FINANCE", "ADMIN", "DIRECTOR",
@@ -557,6 +570,8 @@ export default function App() {
   const [hoPage, setHoPage] = useState("sites");
   // a tender asked for from the Commercial home's attention list
   const [tenderToOpen, setTenderToOpen] = useState(null);
+  // ...and a claim's invoice asked for from the claims register
+  const [invoiceToOpen, setInvoiceToOpen] = useState(null);
   // Set when a payroll run is opened straight from My Tasks. A PM has no
   // Payroll nav entry and can't list runs, but they must be able to reach the
   // one run that is waiting on them (owner 2026-08-12).
@@ -1633,11 +1648,15 @@ export default function App() {
             <ImportPaymentsDue onOpenIpr={(ref) =>
               setDocView({ mode: "ipr-view", doc: { ref } })} />
           )}
-          {!docView && !openSite &&
-            ["FINANCE", "DIRECTOR", "ADMIN", "QS", "PA",
-             "SIGNATORY"].includes(me.role) &&
-            hoPage === "receivables" && (
-            <ReceivablesPage me={me} />
+          {/* "Invoices" is the same page opened on its register; keyed
+              by the page so going from one to the other starts afresh. */}
+          {!docView && !openSite && RECEIVABLE_ROLES.includes(me.role) &&
+            ["receivables", "invoice-register"].includes(hoPage) && (
+            <ReceivablesPage key={hoPage} me={me}
+              initialTab={hoPage === "invoice-register" ? "invoices"
+                                                        : undefined}
+              initialInvoice={invoiceToOpen}
+              onOpened={() => setInvoiceToOpen(null)} />
           )}
           {/* Whoever the menu offers Fleet to gets the page: the Rental
               roles, and Rental held as extra access on another role. The
@@ -1669,6 +1688,12 @@ export default function App() {
                   g.subs.some(([k]) => k === key))) setHoPage(key); }}
                 onOpenTender={(id) => { setTenderToOpen(id);
                                         setHoPage("tenders"); }}
+                // a claim's invoice, for those who may read Receivables
+                onOpenInvoice={RECEIVABLE_ROLES.includes(me.role)
+                  ? (claimId) => {
+                      setInvoiceToOpen({ source: "claim", id: claimId });
+                      setHoPage("invoice-register"); }
+                  : undefined}
                 onOpenProject={(id, tab, claimId) => setDocView({
                   mode: "project", projectId: id, tab, claimId })} />
             </ErrorBoundary>
