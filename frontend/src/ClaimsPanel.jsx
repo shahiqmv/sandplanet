@@ -326,7 +326,10 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
   // local editable copies
   const [meta, setMeta] = useState(null);
   const [vals, setVals] = useState({});   // line id -> {pct, qty}
-  const [deds, setDeds] = useState([]);   // back-charge lines being edited
+  const [deds, putDeds] = useState([]);   // back-charge lines being edited
+  // typed and not yet saved — Submit waits for it
+  const [dirty, setDirty] = useState(false);
+  const setDeds = (rows) => { putDeds(rows); setDirty(true); };
   const [presets, setPresets] = useState([]);
 
   function hydrate(detail) {
@@ -345,9 +348,10 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
                    qi: ln.cumulative_qty_install ?? "" };
     });
     setVals(v);
-    setDeds((detail.deduction_lines || []).map((dl) => ({
+    putDeds((detail.deduction_lines || []).map((dl) => ({
       label: dl.label, cumulative_amount: dl.cumulative,
       before_gst: !!dl.before_gst, kind: dl.kind || "BACK_CHARGE" })));
+    setDirty(false);
   }
   useEffect(() => {
     api(`/claims/${claimId}`).then(hydrate).catch((e) => setError(e.message));
@@ -416,9 +420,9 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
     } catch (e) { setError(e.message); setBusy(false); }
   }
 
-  const setV = (id, k, val) =>
-    setVals({ ...vals, [id]: { ...vals[id], [k]: val } });
-  const setM = (k, val) => setMeta({ ...meta, [k]: val });
+  const setV = (id, k, val) => {
+    setVals({ ...vals, [id]: { ...vals[id], [k]: val } }); setDirty(true); };
+  const setM = (k, val) => { setMeta({ ...meta, [k]: val }); setDirty(true); };
 
   return (
     <div style={{ ...card, margin: "6px 0", background: "var(--sp-tint,#f5f8fb)" }}>
@@ -554,6 +558,123 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
         </div>
       </div>
 
+
+      {/* The downloads and the approval buttons follow the summary they act
+          on, above the lines (owner 2026-12-02). */}
+      {/* Documents (P5) */}
+      {c.status !== "DRAFT" && (
+        <div style={{ display: "flex", gap: 14, margin: "0 0 4px",
+                      flexWrap: "wrap", alignItems: "center" }}>
+          <a href={`/api/v1/claims/${claimId}/ipa.pdf`} target="_blank"
+             rel="noreferrer" style={{ fontSize: 13, color: "var(--navy)",
+                                       fontWeight: 600 }}>
+            ⬇ {["CERTIFIED", "PAID"].includes(c.status)
+              ? "Payment certificate (IPC)" : "Payment application (IPA)"}</a>
+          {["CERTIFIED", "PAID"].includes(c.status)
+            && !(c.billed_by || []).length && (
+            <a href={`/api/v1/claims/${claimId}/invoice.pdf`} target="_blank"
+               rel="noreferrer" style={{ fontSize: 13, color: "var(--navy)",
+                                         fontWeight: 600 }}>
+              ⬇ Tax invoice{c.invoice_no ? ` · ${c.invoice_no}` : ""}</a>
+          )}
+          {/* billed to the client as manual invoices, not its own (owner
+              2026-10-24 — SFR CASUAL's advance went as two invoices) */}
+          {(c.billed_by || []).length > 0 && (
+            <span style={{ fontSize: 13 }}>
+              <span style={{ color: "var(--muted)" }}>Billed as </span>
+              {c.billed_by.map((b, i) => {
+                const paid = Number(b.received) >= Number(b.amount) - 0.01;
+                return (
+                  <span key={b.id}>
+                    {i > 0 && " · "}
+                    {b.pdf_url
+                      ? <a href={b.pdf_url} target="_blank" rel="noreferrer"
+                           style={{ color: "var(--navy)", fontWeight: 600 }}>
+                          ⬇ {b.invoice_no}</a>
+                      : <b>{b.invoice_no}</b>}
+                    <span style={{ color: paid ? "#1a7f37" : "#b26a00",
+                                   fontSize: 12 }}>
+                      {" "}({b.currency} {Number(b.amount).toLocaleString(
+                        undefined, { minimumFractionDigits: 2 })}
+                      {paid ? ", paid" : Number(b.received) > 0
+                        ? `, ${Number(b.received).toLocaleString(undefined,
+                            { minimumFractionDigits: 2 })} received`
+                        : ", outstanding"})</span>
+                  </span>);
+              })}
+            </span>
+          )}
+          {canBill && ["CERTIFIED", "PAID"].includes(c.status) && (
+            <button style={{ ...ghostButton, padding: "2px 10px", fontSize: 12 }}
+                    onClick={() => setBilling((v) => !v)}>
+              {(c.billed_by || []).length ? "Change billing invoices…"
+                : "Billed by manual invoices…"}</button>)}
+        </div>
+      )}
+      {billing && (
+        <BillingInvoices claimId={claimId}
+          onClose={() => setBilling(false)}
+          onSaved={() => { setBilling(false); reloadList?.();
+                           api(`/claims/${claimId}`).then(hydrate)
+                             .catch(() => {}); }} />)}
+
+      {/* Workflow */}
+      {canEdit && (
+        <div style={{ display: "flex", gap: 8, margin: "12px 0 14px",
+                      flexWrap: "wrap", alignItems: "center" }}>
+          {c.status === "DRAFT" && (<>
+            {/* Submit now sits above Save: figures typed and not saved
+                would be submitted as they were before. */}
+            <button style={{ ...buttonStyle, padding: "4px 14px",
+                             opacity: dirty ? 0.5 : 1 }}
+                    disabled={busy || dirty}
+                    title={dirty ? "Save & recalc first — there are unsaved "
+                      + "changes" : undefined}
+                    onClick={() => status("SUBMITTED")}>
+              Submit</button>
+            {dirty && (
+              <span style={{ fontSize: 12, color: "#b45309" }}>
+                unsaved changes — Save &amp; recalc first</span>)}
+            <button style={{ ...ghostButton, color: "#c0392b" }}
+                    disabled={busy} onClick={del}>Delete</button>
+          </>)}
+          {c.status === "SUBMITTED" && (<>
+            {canCertify ? (<>
+              <button style={{ ...buttonStyle, padding: "4px 14px" }}
+                      disabled={busy} onClick={() => status("CERTIFIED")}>
+                Certify (Director)</button>
+              <button style={{ ...ghostButton, color: "#c0392b" }}
+                      disabled={busy} onClick={() => status("REJECTED")}>
+                Reject</button>
+            </>) : (
+              <span style={{ fontSize: 12, color: "#8a94a0",
+                             alignSelf: "center" }}>
+                Awaiting Director clearance</span>
+            )}
+            <button style={ghostButton} disabled={busy}
+                    onClick={() => status("DRAFT")}>Reopen</button>
+          </>)}
+          {c.status === "CERTIFIED" && (<>
+            <button style={{ ...buttonStyle, padding: "4px 14px" }}
+                    disabled={busy} onClick={() => status("PAID")}>
+              Mark paid</button>
+            {isAdmin && (
+              <button style={ghostButton} disabled={busy}
+                      title={"Reopen this certified claim to amend it (e.g. a "
+                        + "back charge). The invoice number is kept."}
+                      onClick={() => { if (window.confirm("Reopen this "
+                        + "certified claim to amend it? It returns to Draft "
+                        + "for editing; the invoice number is kept and it must "
+                        + "be re-certified.")) status("DRAFT"); }}>
+                Reopen to amend</button>
+            )}
+          </>)}
+          {c.status === "REJECTED" && (
+            <button style={ghostButton} disabled={busy}
+                    onClick={() => status("DRAFT")}>Reopen</button>
+          )}
+        </div>
+      )}
 
       {/* Line valuation. A long bill scrolls inside its own frame under
           its headings, so the summary above and Save below stay a short
@@ -845,111 +966,6 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
         </div>
       )}
 
-      {/* Documents (P5) */}
-      {c.status !== "DRAFT" && (
-        <div style={{ display: "flex", gap: 14, marginTop: 12,
-                      flexWrap: "wrap", alignItems: "center" }}>
-          <a href={`/api/v1/claims/${claimId}/ipa.pdf`} target="_blank"
-             rel="noreferrer" style={{ fontSize: 13, color: "var(--navy)",
-                                       fontWeight: 600 }}>
-            ⬇ {["CERTIFIED", "PAID"].includes(c.status)
-              ? "Payment certificate (IPC)" : "Payment application (IPA)"}</a>
-          {["CERTIFIED", "PAID"].includes(c.status)
-            && !(c.billed_by || []).length && (
-            <a href={`/api/v1/claims/${claimId}/invoice.pdf`} target="_blank"
-               rel="noreferrer" style={{ fontSize: 13, color: "var(--navy)",
-                                         fontWeight: 600 }}>
-              ⬇ Tax invoice{c.invoice_no ? ` · ${c.invoice_no}` : ""}</a>
-          )}
-          {/* billed to the client as manual invoices, not its own (owner
-              2026-10-24 — SFR CASUAL's advance went as two invoices) */}
-          {(c.billed_by || []).length > 0 && (
-            <span style={{ fontSize: 13 }}>
-              <span style={{ color: "var(--muted)" }}>Billed as </span>
-              {c.billed_by.map((b, i) => {
-                const paid = Number(b.received) >= Number(b.amount) - 0.01;
-                return (
-                  <span key={b.id}>
-                    {i > 0 && " · "}
-                    {b.pdf_url
-                      ? <a href={b.pdf_url} target="_blank" rel="noreferrer"
-                           style={{ color: "var(--navy)", fontWeight: 600 }}>
-                          ⬇ {b.invoice_no}</a>
-                      : <b>{b.invoice_no}</b>}
-                    <span style={{ color: paid ? "#1a7f37" : "#b26a00",
-                                   fontSize: 12 }}>
-                      {" "}({b.currency} {Number(b.amount).toLocaleString(
-                        undefined, { minimumFractionDigits: 2 })}
-                      {paid ? ", paid" : Number(b.received) > 0
-                        ? `, ${Number(b.received).toLocaleString(undefined,
-                            { minimumFractionDigits: 2 })} received`
-                        : ", outstanding"})</span>
-                  </span>);
-              })}
-            </span>
-          )}
-          {canBill && ["CERTIFIED", "PAID"].includes(c.status) && (
-            <button style={{ ...ghostButton, padding: "2px 10px", fontSize: 12 }}
-                    onClick={() => setBilling((v) => !v)}>
-              {(c.billed_by || []).length ? "Change billing invoices…"
-                : "Billed by manual invoices…"}</button>)}
-        </div>
-      )}
-      {billing && (
-        <BillingInvoices claimId={claimId}
-          onClose={() => setBilling(false)}
-          onSaved={() => { setBilling(false); reloadList?.();
-                           api(`/claims/${claimId}`).then(hydrate)
-                             .catch(() => {}); }} />)}
-
-      {/* Workflow */}
-      {canEdit && (
-        <div style={{ display: "flex", gap: 8, marginTop: 12,
-                      flexWrap: "wrap" }}>
-          {c.status === "DRAFT" && (<>
-            <button style={{ ...buttonStyle, padding: "4px 14px" }}
-                    disabled={busy} onClick={() => status("SUBMITTED")}>
-              Submit</button>
-            <button style={{ ...ghostButton, color: "#c0392b" }}
-                    disabled={busy} onClick={del}>Delete</button>
-          </>)}
-          {c.status === "SUBMITTED" && (<>
-            {canCertify ? (<>
-              <button style={{ ...buttonStyle, padding: "4px 14px" }}
-                      disabled={busy} onClick={() => status("CERTIFIED")}>
-                Certify (Director)</button>
-              <button style={{ ...ghostButton, color: "#c0392b" }}
-                      disabled={busy} onClick={() => status("REJECTED")}>
-                Reject</button>
-            </>) : (
-              <span style={{ fontSize: 12, color: "#8a94a0",
-                             alignSelf: "center" }}>
-                Awaiting Director clearance</span>
-            )}
-            <button style={ghostButton} disabled={busy}
-                    onClick={() => status("DRAFT")}>Reopen</button>
-          </>)}
-          {c.status === "CERTIFIED" && (<>
-            <button style={{ ...buttonStyle, padding: "4px 14px" }}
-                    disabled={busy} onClick={() => status("PAID")}>
-              Mark paid</button>
-            {isAdmin && (
-              <button style={ghostButton} disabled={busy}
-                      title={"Reopen this certified claim to amend it (e.g. a "
-                        + "back charge). The invoice number is kept."}
-                      onClick={() => { if (window.confirm("Reopen this "
-                        + "certified claim to amend it? It returns to Draft "
-                        + "for editing; the invoice number is kept and it must "
-                        + "be re-certified.")) status("DRAFT"); }}>
-                Reopen to amend</button>
-            )}
-          </>)}
-          {c.status === "REJECTED" && (
-            <button style={ghostButton} disabled={busy}
-                    onClick={() => status("DRAFT")}>Reopen</button>
-          )}
-        </div>
-      )}
       {/* notes and questions on this claim (owner 2026-10-07) */}
       {claimId && <Discussion threadKey={`claim:${claimId}`} />}
     </div>
