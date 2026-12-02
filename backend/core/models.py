@@ -115,7 +115,11 @@ class User(AbstractUser):
     # holds it, a submitted voucher waits on the accountant; with nobody
     # holding it, submission goes straight to the signatory as before.
     ACCOUNTANT = "ACCOUNTANT"
-    EXTRA_ROLES = TRADING_ROLES | FLEET_ROLES | {ACCOUNTANT}
+    # QA/QC is likewise access added to a person's own role (owner
+    # 2026-12-02): whoever holds it keeps the work-checklist library, sees
+    # every site's checklists and verifies the signed sheets.
+    QAQC = "QAQC"
+    EXTRA_ROLES = TRADING_ROLES | FLEET_ROLES | {ACCOUNTANT, QAQC}
 
     @property
     def roles(self) -> set:
@@ -461,6 +465,7 @@ class Document(models.Model):
         MOC = "MOC"  # sample / mock-up approval — the agreed benchmark
         ABD = "ABD"  # as-built (record) drawing — reviewed like an SD
         GS = "GS"    # general submittal — any other document for the client
+        QC = "QC"    # work checklist — the foreman's signed procedure sheet
 
     # Per-type state machines (spec §7.1). Void is a flag, not a state.
     TRANSITIONS = {
@@ -617,6 +622,17 @@ class Document(models.Model):
         "RAS": {"RECORDED": {"SUPERSEDED", "CANCELLED"}},
         "HSI": {"RECORDED": {"CANCELLED"}},
         "ITP": {"RECORDED": {"SUPERSEDED", "CANCELLED"}},
+        # A work checklist is printed, signed by hand on site, and the signed
+        # sheet uploaded; QA/QC then verifies it. A sheet with a failed check
+        # ends FAILED — it is a record, and never handover evidence. A sheet
+        # sent back by the verifier returns to PRINTED for a better copy;
+        # editing a printed one returns it to DRAFT, because the paper no
+        # longer matches (work_checklists.py holds the guards).
+        "QC": {
+            "DRAFT": {"PRINTED", "CANCELLED"},
+            "PRINTED": {"DRAFT", "SIGNED", "CANCELLED"},
+            "SIGNED": {"VERIFIED", "FAILED", "PRINTED"},
+        },
         # A test is requested, the sample is taken, and results come back —
         # often in stages. Concrete cubes are the reason PARTIAL exists: the
         # 7-day result lands three weeks before the 28-day one, and a request
@@ -8563,6 +8579,13 @@ class NonConformance(models.Model):
     closed_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
                                   blank=True, related_name="+")
     verification_note = models.TextField(blank=True)
+    # Where it came from, when a failed check on a signed work checklist
+    # raised it: the checklist, and the number of the check on that sheet.
+    work_checklist = models.ForeignKey(
+        "WorkChecklist", on_delete=models.PROTECT, null=True, blank=True,
+        related_name="ncrs")
+    work_checklist_check = models.PositiveSmallIntegerField(null=True,
+                                                            blank=True)
 
     class Meta:
         ordering = ["-raised_on"]
@@ -10579,3 +10602,94 @@ class ReportAnalysis(models.Model):
 
     class Meta:
         ordering = ["-started_at"]
+
+
+# ===== Work checklists (QA/QC, owner 2026-12-02) =====
+
+
+def work_checklist_sheet_path(instance, filename):
+    """Unique per upload — S3 file_overwrite would otherwise let one signed
+    sheet replace another of the same name."""
+    import uuid
+    return (f"quality/checklists/{instance.document.ref}/"
+            f"{uuid.uuid4().hex[:12]}.pdf")
+
+
+class WorkChecklistTemplate(models.Model):
+    """One specialised work in the checklist library — pool tiling, roof
+    waterproofing — and the checks its foreman follows.
+
+    `stages` is the whole procedure: [{"name": "Before starting", "checks":
+    [{"text": ..., "criterion": ..., "hold": bool}]}]. It is copied onto
+    every checklist generated from it, so editing the library never alters a
+    sheet already printed; `revision` goes up with each change to the checks
+    and prints on the sheet."""
+
+    key = models.SlugField(max_length=40, unique=True)
+    name = models.CharField(max_length=160)
+    scope = models.TextField(blank=True)
+    references = models.TextField(blank=True)     # the standards it follows
+    stages = models.JSONField(default=list)
+    revision = models.PositiveIntegerField(default=1)
+    is_active = models.BooleanField(default=True)
+    sort_order = models.IntegerField(default=0)
+    updated_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["sort_order", "name"]
+
+    def __str__(self):
+        return f"{self.name} (rev {self.revision})"
+
+
+class WorkChecklist(models.Model):
+    """A checklist generated for one job — this work, at this place, under
+    this foreman. Printed, marked and signed by hand, and the signed sheet
+    uploaded: the upload carries the result, and names any check that
+    failed so a non-conformance can be raised from it."""
+
+    class Result(models.TextChoices):
+        PASS = "PASS", "Passed"
+        REMARKS = "REMARKS", "Passed with remarks"
+        FAIL = "FAIL", "Failed"
+
+    document = models.OneToOneField(Document, on_delete=models.CASCADE,
+                                    related_name="work_checklist")
+    template = models.ForeignKey(WorkChecklistTemplate,
+                                 on_delete=models.PROTECT,
+                                 related_name="checklists")
+    # the library entry as it stood when this sheet was generated
+    template_revision = models.PositiveIntegerField(default=1)
+    work_name = models.CharField(max_length=160)
+    scope = models.TextField(blank=True)
+    references = models.TextField(blank=True)
+    stages = models.JSONField(default=list)
+    location = models.TextField()                 # villa 12, main pool
+    foreman_name = models.CharField(max_length=120)
+    notes = models.TextField(blank=True)
+    printed_at = models.DateTimeField(null=True, blank=True)
+
+    signed_copy = models.FileField(upload_to=work_checklist_sheet_path,
+                                   null=True, blank=True)
+    signed_on = models.DateField(null=True, blank=True)   # the sheet's date
+    result = models.CharField(max_length=8, choices=Result.choices,
+                              blank=True)
+    # [{"no": 12, "note": "..."}] — the check's number on the sheet
+    failed_checks = models.JSONField(default=list, blank=True)
+    remarks = models.TextField(blank=True)
+    uploaded_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                    blank=True, related_name="+")
+    uploaded_at = models.DateTimeField(null=True, blank=True)
+    verified_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                    blank=True, related_name="+")
+    verified_at = models.DateTimeField(null=True, blank=True)
+    # why the verifier sent the last upload back
+    return_note = models.TextField(blank=True)
+
+    class Meta:
+        ordering = ["-document__doc_date", "-id"]
+
+    def __str__(self):
+        return f"{self.document.ref} — {self.work_name}"

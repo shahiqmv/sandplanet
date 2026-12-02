@@ -96,7 +96,10 @@ export default function UsersPage({ me, sites }) {
   const EXTRA = [["SALES", "Sales"], ["SALES_MANAGER", "Sales Manager"],
                  ["RENTAL", "Rental"], ["RENTAL_MANAGER", "Rental Manager"],
                  // checks payment vouchers before the signatory (2026-11-16)
-                 ["ACCOUNTANT", "Accountant"]];
+                 ["ACCOUNTANT", "Accountant"],
+                 // keeps the work-checklist library and verifies signed
+                 // sheets on every site (2026-12-02)
+                 ["QAQC", "QA/QC"]];
   const [extraEdit, setExtraEdit] = useState(null);   // {id, roles}
   async function saveExtra(user) {
     setError(null); setNotice(null);

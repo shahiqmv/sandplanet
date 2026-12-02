@@ -71,6 +71,9 @@ class NcrSerializer(serializers.ModelSerializer):
                                           read_only=True, default=None)
     actions = serializers.SerializerMethodField()
     open_actions = serializers.SerializerMethodField()
+    # the signed work checklist whose failed check raised it, if one did
+    checklist_ref = serializers.CharField(
+        source="work_checklist.document.ref", read_only=True, default=None)
 
     class Meta:
         model = NonConformance
@@ -81,7 +84,8 @@ class NcrSerializer(serializers.ModelSerializer):
                   "disposition_display", "disposition_note",
                   "disposition_by_name", "disposition_at", "root_cause",
                   "cost_impact", "closed_at", "verification_note",
-                  "actions", "open_actions"]
+                  "actions", "open_actions", "checklist_ref",
+                  "work_checklist_check"]
 
     def get_actions(self, obj):
         return ActionSerializer(obj.document.corrective_actions.all(),
@@ -174,7 +178,7 @@ def itp_item_record(request, pk):
 def _get_ncr(request, ref):
     qs = _scope(NonConformance.objects.select_related(
         "document", "document__site", "raised_by", "supplier",
-        "disposition_by"), request)
+        "disposition_by", "work_checklist__document"), request)
     ncr = qs.filter(document__ref=ref).first()
     if ncr is None:
         return None, Response({"detail": "Not found."}, status=404)
@@ -197,7 +201,7 @@ def ncrs(request):
 
     qs = _scope(NonConformance.objects.select_related(
         "document", "document__site", "raised_by", "supplier",
-        "disposition_by"), request)
+        "disposition_by", "work_checklist__document"), request)
     if request.GET.get("site"):
         qs = qs.filter(document__site_id=request.GET["site"])
     if request.GET.get("status") == "open":

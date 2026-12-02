@@ -1293,6 +1293,28 @@ def pending_groups(user):
         "doc_date": s.held_on, "status": "PRINTED",
         "hint": "Printed over 48 hours ago — upload the signed copy",
     } for s in hse_inductions.unsigned_for(user)[:50]])
+    # Work checklists (QA/QC): a signed sheet waits on QA/QC or the site's
+    # PM; a sheet printed over 48 hours ago with nothing uploaded is the
+    # site team's to chase.
+    from . import work_checklists
+    add("To verify — work checklists", [{
+        "ref": c.document.ref, "checklist_id": c.id, "doc_type": "QC",
+        "site_code": c.document.site.code,
+        "project_code": (c.document.project.code
+                         if c.document.project_id else None),
+        "doc_date": c.document.doc_date, "status": "SIGNED",
+        "hint": (f"{c.work_name} · {c.location} · "
+                 f"{c.get_result_display()}")[:120],
+    } for c in work_checklists.to_verify(user)[:50]])
+    add("To upload — signed work checklists", [{
+        "ref": c.document.ref, "checklist_id": c.id, "doc_type": "QC",
+        "site_code": c.document.site.code,
+        "project_code": (c.document.project.code
+                         if c.document.project_id else None),
+        "doc_date": c.document.doc_date, "status": "PRINTED",
+        "hint": (f"{c.work_name} · {c.location} — printed over 48 hours "
+                 "ago, upload the signed sheet")[:120],
+    } for c in work_checklists.unsigned_for(user)[:50]])
     add("To serve — warning notices (signed copy not uploaded)", [{
         "ref": w.ref, "warning_id": w.id, "doc_type": "WARNING",
         "site_code": w.site.code, "project_code": None,

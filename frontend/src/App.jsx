@@ -580,6 +580,7 @@ export default function App() {
   const [warningId, setWarningId] = useState(null);   // a warning notice, likewise
   const [healthCaseId, setHealthCaseId] = useState(null);  // a case from My Tasks
   const [inductionId, setInductionId] = useState(null);    // an induction session from My Tasks
+  const [checklistId, setChecklistId] = useState(null);    // a work checklist from My Tasks
   const [pscOpenId, setPscOpenId] = useState(null);  // a schedule opened by ref
   const [healthSite, setHealthSite] = useState(null);      // from a site dashboard
   // Set when a voucher is opened straight from My Tasks, so the vouchers page
@@ -1018,6 +1019,15 @@ export default function App() {
       setDocView(null);
       setOpenSite(null);
       setHoPage("hse");
+      return;
+    }
+    // A work checklist is verified, and its signed sheet uploaded, on the
+    // Quality page's Work checklists tab.
+    if (item.doc_type === "QC") {
+      setChecklistId(item.checklist_id);
+      setDocView(null);
+      setOpenSite(null);
+      setHoPage("quality");
       return;
     }
     // A fine is not a Document either. The site's PM decides it on the
@@ -1612,7 +1622,8 @@ export default function App() {
                         onOpened={() => setHealthCaseId(null)} />
           )}
           {!docView && !openSite && hoPage === "quality" && (
-            <QualityPage me={me} sites={sites} />
+            <QualityPage me={me} sites={sites} key={checklistId || "quality"}
+                         checklistId={checklistId} />
           )}
           {!docView && !openSite && hoPage === "contract" && (
             <ContractPage me={me} sites={sites} />

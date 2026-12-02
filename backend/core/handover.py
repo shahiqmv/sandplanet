@@ -55,6 +55,9 @@ DOC_SECTION = {
     "SD": "SUBMITTAL",
     "MS": "SUBMITTAL",
     "ITP": "TEST",
+    # A work checklist, signed on site and verified. A failed one ends
+    # FAILED and is never offered.
+    "QC": "INSPECTION",
     # Cube tests, compaction, pressure tests: recorded as they happen and
     # PULLED into the pack, not uploaded at the end (owner 2026-08-29).
     "TR": "TEST",

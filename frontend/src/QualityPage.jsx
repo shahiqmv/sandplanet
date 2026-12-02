@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useState } from "react";
 import { api } from "./api.js";
 import { BTN, buttonStyle, card, ghostButton, inputStyle, td, th } from "./ui.jsx";
 import TestingTab from "./TestingTab.jsx";
+import WorkChecklistsPanel from "./WorkChecklistsPanel.jsx";
 
 // Quality. Non-conformance had nowhere to live and suppliers were never
 // rated, so a supplier who kept causing failures carried no record of it.
@@ -80,8 +81,9 @@ function Modal({ title, children, onClose }) {
   );
 }
 
-export default function QualityPage({ me, sites, site }) {
-  const [tab, setTab] = useState("ncrs");
+export default function QualityPage({ me, sites, site, checklistId }) {
+  // My Tasks opens a work checklist straight on its tab
+  const [tab, setTab] = useState(checklistId ? "checklists" : "ncrs");
   const [siteFilter, setSiteFilter] = useState(site?.id || "");
 
   return (
@@ -90,15 +92,16 @@ export default function QualityPage({ me, sites, site }) {
                     flexWrap: "wrap", marginBottom: 10 }}>
         <h2 style={{ margin: 0, color: "var(--navy)" }}>Quality</h2>
         <p style={{ margin: 0, fontSize: 13, color: "#5a6b78" }}>
-          Non-conformance, inspection and test plans, and how our suppliers
-          are performing.
+          Non-conformance, work checklists, inspection and test plans, and
+          how our suppliers are performing.
         </p>
       </div>
 
       <div style={{ display: "flex", gap: 2, marginBottom: 12,
                     flexWrap: "wrap", alignItems: "flex-end",
                     borderBottom: "2px solid var(--line)" }}>
-        {[["ncrs", "Non-conformance"], ["testing", "Testing"],
+        {[["ncrs", "Non-conformance"], ["checklists", "Work checklists"],
+          ["testing", "Testing"],
           ["itps", "Inspection & test plans"],
           ["suppliers", "Supplier performance"]].map(([key, label]) => (
           <button key={key} onClick={() => setTab(key)}
@@ -127,6 +130,10 @@ export default function QualityPage({ me, sites, site }) {
 
       {tab === "ncrs" && (
         <NcrTab me={me} sites={sites} siteFilter={siteFilter} />
+      )}
+      {tab === "checklists" && (
+        <WorkChecklistsPanel sites={sites} siteFilter={siteFilter}
+                             openId={checklistId} />
       )}
       {tab === "testing" && (
         <TestingTab me={me} sites={sites} siteFilter={siteFilter} />
@@ -367,6 +374,11 @@ function NcrDetail({ ncr, me, onClose, onChanged }) {
         <dd style={{ margin: 0, whiteSpace: "pre-wrap" }}>{ncr.description}</dd>
         <dt style={{ color: "#5a6b78" }}>Fails to meet</dt>
         <dd style={{ margin: 0 }}>{ncr.requirement}</dd>
+        {ncr.checklist_ref && (<>
+          <dt style={{ color: "#5a6b78" }}>Raised from</dt>
+          <dd style={{ margin: 0 }}>
+            Work checklist {ncr.checklist_ref}, check {ncr.work_checklist_check}</dd>
+        </>)}
         {ncr.supplier_name && (<>
           <dt style={{ color: "#5a6b78" }}>Supplier</dt>
           <dd style={{ margin: 0 }}>{ncr.supplier_name}</dd>

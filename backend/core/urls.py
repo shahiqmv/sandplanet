@@ -14,6 +14,7 @@ from . import version as version_api, views_reports as reports_api, \
     views_handover as handover_api, \
     views_lab as lab_api, \
     views_quality as quality_api, \
+    views_work_checklists as checklists_api, \
     views_notify as notify_api, \
     views_petty_cash as petty, views_projects as projects, \
     views_payroll as payroll_api, views_quotes as quotes, \
@@ -178,6 +179,19 @@ urlpatterns = [
          name="quality-ncr-close"),
     path("quality/ncrs/<str:ref>/actions", quality_api.ncr_actions,
          name="quality-ncr-actions"),
+    # Work checklists: the library, and the sheets generated from it.
+    path("quality/checklist-templates", checklists_api.templates,
+         name="quality-checklist-templates"),
+    path("quality/checklist-templates/<int:pk>",
+         checklists_api.template_detail, name="quality-checklist-template"),
+    path("quality/checklists", checklists_api.checklists,
+         name="quality-checklists"),
+    path("quality/checklists/<int:pk>", checklists_api.checklist_detail,
+         name="quality-checklist"),
+    path("quality/checklists/<int:pk>/sheet.pdf",
+         checklists_api.checklist_pdf, name="quality-checklist-pdf"),
+    path("quality/checklists/<int:pk>/<str:action>",
+         checklists_api.checklist_action, name="quality-checklist-action"),
     path("quality/supplier-evaluations", quality_api.supplier_evaluations,
          name="quality-supplier-evaluations"),
     path("quality/supplier-scorecards", quality_api.supplier_scorecards,
