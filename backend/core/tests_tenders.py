@@ -474,13 +474,15 @@ class TenderRegisterTests(GateMixin, TestCase):
 
     def test_a_withdrawal_needs_no_submission(self):
         t = self.open_one()
-        r = self.client.post(f"/api/v1/tenders/{t['id']}/withdrawn", {},
+        r = self.client.post(f"/api/v1/tenders/{t['id']}/withdrawn",
+                         {"lost_reason": "client cancelled the job"},
                              format="json")
         self.assertEqual(r.data["status"], "WITHDRAWN")
 
     def test_a_decided_tender_is_closed_to_edits(self):
         t = self.open_one()
-        self.client.post(f"/api/v1/tenders/{t['id']}/withdrawn", {},
+        self.client.post(f"/api/v1/tenders/{t['id']}/withdrawn",
+                         {"lost_reason": "client cancelled the job"},
                          format="json")
         r = self.client.patch(f"/api/v1/tenders/{t['id']}",
                               {"title": "changed"}, format="json")
@@ -627,7 +629,8 @@ class TenderBoqTests(GateMixin, TestCase):
 
     def test_a_closed_tenders_bill_cannot_be_changed(self):
         self._price()
-        self.client.post(f"/api/v1/tenders/{self.t['id']}/withdrawn", {},
+        self.client.post(f"/api/v1/tenders/{self.t['id']}/withdrawn",
+                         {"lost_reason": "client cancelled the job"},
                          format="json")
         r = self._price()
         self.assertEqual(r.status_code, 400)

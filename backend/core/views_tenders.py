@@ -304,6 +304,8 @@ def tender_action(request, pk, action):
         msg = svc.assign(t, request.data.get("user_id"), request.user)
     elif action == "move":
         msg = svc.move_site(t, request.data, request.user)
+    elif action == "reopen":
+        msg = svc.reopen(t, request.data, request.user)
     elif action in ("awarded", "lost", "withdrawn"):
         msg = svc.record_outcome(t, action.upper(), request.data,
                                  request.user)

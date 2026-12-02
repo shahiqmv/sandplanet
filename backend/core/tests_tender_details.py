@@ -157,3 +157,78 @@ class TenderDetailTests(DualOfferBase):
         self.client.force_authenticate(make_user("td_admin", User.Role.ADMIN))
         self.assertEqual(self.patch({"title": "Renamed"}).status_code, 200)
         self.assertEqual(self.move(self.other).status_code, 200)
+
+
+class WithdrawAndReopenTests(DualOfferBase):
+    """Withdrawing closes a tender. It was one click with nothing asked,
+    and a tender still being priced was withdrawn by mistake (owner
+    2026-12-02): it now has to be said why, and the Director can take a
+    mistaken one back."""
+
+    def setUp(self):
+        super().setUp()
+        self.tid = self.t["id"]
+
+    def act(self, action, data=None, user=None):
+        self.client.force_authenticate(user or self.qs)
+        return self.client.post(f"/api/v1/tenders/{self.tid}/{action}",
+                                data or {}, format="json")
+
+    def status(self):
+        return self.tender().document.status
+
+    def test_withdrawing_has_to_say_why(self):
+        r = self.act("withdrawn")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Say why", r.data["detail"])
+        self.assertEqual(self.status(), "DRAFT")
+        r = self.act("withdrawn", {"lost_reason": "  "})
+        self.assertEqual(r.status_code, 400)
+        r = self.act("withdrawn", {"lost_reason": "Client shelved the job"})
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self.status(), "WITHDRAWN")
+        a = AuditLog.objects.get(entity="tender", entity_id=self.tid,
+                                 event="TENDER_WITHDRAWN")
+        self.assertEqual((a.from_state, a.to_state, a.detail["reason"]),
+                         ("DRAFT", "WITHDRAWN", "Client shelved the job"))
+
+    def test_the_director_takes_a_mistaken_withdrawal_back(self):
+        self.price()
+        self.act("withdrawn", {"lost_reason": "wrong button"})
+        bill = self.tender().boq.items.count()
+        r = self.act("reopen", {"comment": "withdrawn by mistake"})   # the QS
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Director or Admin", r.data["detail"])
+        r = self.act("reopen", {}, self.director)
+        self.assertIn("Say why", r.data["detail"])
+        r = self.act("reopen", {"comment": "withdrawn by mistake"},
+                     self.director)
+        self.assertEqual(r.status_code, 200, r.data)
+        t = self.tender()
+        self.assertEqual((t.document.status, t.outcome_date, t.lost_reason),
+                         ("DRAFT", None, ""))
+        self.assertEqual(t.boq.items.count(), bill)       # nothing else moved
+        a = AuditLog.objects.get(entity="tender", entity_id=self.tid,
+                                 event="TENDER_REOPENED")
+        self.assertEqual((a.from_state, a.to_state), ("WITHDRAWN", "DRAFT"))
+        # ...and it is a working tender again
+        self.assertEqual(self.patch({"validity_days": 60}).status_code, 200)
+
+    def test_one_already_with_the_client_goes_back_to_the_client(self):
+        self.price()
+        self.clear(self.tid, "11080.69")
+        r = self.act("issue", {"submitted_on": "2026-11-20"})
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self.status(), "ISSUED")
+        self.act("lost", {"lost_reason": "price", "lost_to": "Another firm"})
+        self.assertEqual(self.status(), "LOST")
+        r = self.act("reopen", {"comment": "recorded on the wrong tender"},
+                     self.director)
+        self.assertEqual(r.status_code, 200, r.data)
+        t = self.tender()
+        self.assertEqual((t.document.status, t.lost_to), ("ISSUED", ""))
+
+    def test_an_open_tender_is_not_reopened(self):
+        r = self.act("reopen", {"comment": "x"}, self.director)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("is open", r.data["detail"])

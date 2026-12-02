@@ -687,6 +687,75 @@ function TenderDetail({ id, me, sites, onClose }) {
 }
 
 /* The offer itself: its revisions, what has been issued, and how it ends. */
+// Withdrawing closes a tender. It was one click with nothing asked, and a
+// tender still being priced was withdrawn by a slip of the hand (owner
+// 2026-12-02). The button now opens this: what withdrawing does, and a
+// reason that has to be typed before it goes through.
+function Withdraw({ busy, act }) {
+  const [open, setOpen] = useState(false);
+  const [why, setWhy] = useState("");
+  if (!open) {
+    return <Btn variant="secondary" disabled={busy}
+                onClick={() => setOpen(true)}>Withdraw…</Btn>;
+  }
+  return (
+    <div style={{ padding: "10px 12px", borderRadius: 8, maxWidth: 560,
+                  background: "#fff8e6", border: "1px solid #f0d58a" }}>
+      <div style={{ fontWeight: 700, color: "#8a6d00", fontSize: 13.5 }}>
+        Withdraw this tender?</div>
+      <p style={{ fontSize: 12.5, margin: "4px 0 8px", color: "#6b5a1e" }}>
+        Withdrawing <b>closes</b> it: nothing more can be priced, changed or
+        sent, and it leaves the list of open tenders. Only the Director or
+        Admin can reopen it. Use it when we are not going to offer — not to
+        pause the work.</p>
+      <input autoFocus value={why} onChange={(e) => setWhy(e.target.value)}
+             placeholder="Why is it being withdrawn?"
+             aria-label="Why the tender is being withdrawn"
+             style={{ ...inputStyle, width: "100%" }} />
+      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        <button style={{ ...buttonStyle, background: "#a3271b",
+                         opacity: why.trim() ? 1 : 0.5 }}
+                disabled={busy || !why.trim()}
+                onClick={() => act("withdrawn", { lost_reason: why.trim() })}>
+          Withdraw the tender</button>
+        <button style={ghostButton} disabled={busy}
+                onClick={() => { setOpen(false); setWhy(""); }}>
+          Keep it open</button>
+      </div>
+    </div>
+  );
+}
+
+// A tender marked withdrawn or lost by mistake. The Director or Admin takes
+// it back: it returns to where it stood and the outcome is cleared.
+function Reopen({ t, busy, act }) {
+  const [open, setOpen] = useState(false);
+  const [why, setWhy] = useState("");
+  if (!open) {
+    return (
+      <button style={{ ...ghostButton, fontSize: 12.5 }} disabled={busy}
+              title="Take back an outcome recorded by mistake"
+              onClick={() => setOpen(true)}>
+        ↺ Reopen this tender…</button>);
+  }
+  return (
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap",
+                  alignItems: "center", fontSize: 13 }}>
+      <span>It goes back to where it stood and the{" "}
+        {t.status === "LOST" ? "loss" : "withdrawal"} is cleared.</span>
+      <input autoFocus value={why} onChange={(e) => setWhy(e.target.value)}
+             placeholder="Why is it being reopened?"
+             aria-label="Why the tender is being reopened"
+             style={{ ...inputStyle, flex: "1 1 240px" }} />
+      <button style={buttonStyle} disabled={busy || !why.trim()}
+              onClick={() => act("reopen", { comment: why.trim() })}>
+        Reopen</button>
+      <button style={ghostButton} disabled={busy}
+              onClick={() => { setOpen(false); setWhy(""); }}>Cancel</button>
+    </div>
+  );
+}
+
 function Offer({ t, can, live, current, busy, act, value, setValue, note,
                  setNote, refText, setRef, me }) {
   const [people, setPeople] = useState([]);
@@ -798,9 +867,7 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
           {can && t.status === "ISSUED" && (
             <Outcome t={t} busy={busy} act={act} refText={refText}
                      setRef={setRef} note={note} setNote={setNote} />)}
-          {can && (
-            <Btn variant="secondary" disabled={busy}
-                 onClick={() => act("withdrawn", {})}>Withdraw</Btn>)}
+          {can && <Withdraw busy={busy} act={act} />}
         </div>)}
 
       {!live && (
@@ -814,8 +881,12 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
               ? `Lost ${day(t.outcome_date)}${t.lost_to
                   ? ` to ${t.lost_to}` : ""}${t.lost_reason
                   ? ` — ${t.lost_reason}` : ""}.`
-              : `Withdrawn ${day(t.outcome_date)}.`}
+              : `Withdrawn ${day(t.outcome_date)}${t.lost_reason
+                  ? ` — ${t.lost_reason}` : ""}.`}
         </p>)}
+      {!live && ["WITHDRAWN", "LOST"].includes(t.status)
+        && DETAIL_ROLES.includes(me?.role) && (
+        <Reopen t={t} busy={busy} act={act} />)}
     </>
   );
 }

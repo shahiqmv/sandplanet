@@ -970,6 +970,14 @@ def record_outcome(t, outcome, data, actor):
     if outcome != "WITHDRAWN" and doc.status != "ISSUED":
         return ("Issue the offer before recording what the client decided "
                 "about it.")
+    # Withdrawing closes the tender, and it was one click with nothing
+    # asked: a tender still being priced was withdrawn by a slip of the
+    # hand (owner 2026-12-02). It now has to be said why — which a slip
+    # cannot do — and the reason stays on the record.
+    if outcome == "WITHDRAWN" and not str(data.get("lost_reason") or "").strip():
+        return ("Say why the tender is being withdrawn. Withdrawing closes "
+                "it: nothing more can be priced, changed or sent.")
+    was = doc.status
     t.outcome_date = data.get("outcome_date") or date.today()
     t.outcome_ref = (data.get("outcome_ref") or "")[:60]
     if outcome == "AWARDED":
@@ -981,8 +989,11 @@ def record_outcome(t, outcome, data, actor):
     doc.status = outcome
     doc.save(update_fields=["status"])
     audit("tender", t.id, f"TENDER_{outcome}", actor=actor,
+          from_state=was, to_state=outcome,
           detail={"ref": doc.ref, "on": str(t.outcome_date),
-                  "their_ref": t.outcome_ref})
+                  "their_ref": t.outcome_ref,
+                  **({"reason": t.lost_reason[:300]}
+                     if outcome != "AWARDED" and t.lost_reason else {})})
     if outcome == "AWARDED":
         # A won offer becomes the job. Asking for the code here rather than
         # inventing one keeps the project register readable — the codes are a
@@ -1002,6 +1013,40 @@ def record_outcome(t, outcome, data, actor):
                   from_state="TENDERING", to_state="AWARDED",
                   detail={"code": site.code, "tender": doc.ref,
                           "reason": f"Awarded by the client — {doc.ref}"})
+    return None
+
+
+@transaction.atomic
+def reopen(t, data, actor):
+    """Take back an outcome recorded by mistake: a tender marked withdrawn,
+    or lost, that is neither. It returns to where it stood — with the client
+    if its current revision had been issued, in draft if not — and the
+    outcome that was written is cleared. An award is not taken back here:
+    it has made a project."""
+    if actor.role not in DETAIL_ROLES:
+        return "The Director or Admin reopens a tender."
+    doc = t.document
+    if doc.status == "AWARDED":
+        return ("An awarded tender has become a project — it is not "
+                "reopened.")
+    if doc.status not in ("WITHDRAWN", "LOST"):
+        return "This tender is open."
+    reason = str(data.get("comment") or "").strip()
+    if not reason:
+        return "Say why it is being reopened."
+    was = doc.status
+    rev = doc.current_revision
+    back = "ISSUED" if rev is not None and rev.issued_at else "DRAFT"
+    t.outcome_date = None
+    t.outcome_ref = ""
+    t.lost_reason = ""
+    t.lost_to = ""
+    t.save(update_fields=["outcome_date", "outcome_ref", "lost_reason",
+                          "lost_to"])
+    doc.status = back
+    doc.save(update_fields=["status", "updated_at"])
+    audit("tender", t.id, "TENDER_REOPENED", actor=actor, from_state=was,
+          to_state=back, detail={"ref": doc.ref, "reason": reason[:300]})
     return None
 
 
