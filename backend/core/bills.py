@@ -452,10 +452,11 @@ def enter_bills(period, rows, actor):
     return made, None
 
 
-def settle_charge(payable, actor, ref):
-    """Finance pays a bill off its voucher."""
+def settle_charge(payable, actor, ref, on=None):
+    """Finance pays a bill off its voucher — `on` the day the money left,
+    today unless said."""
     c = payable.bill_charge
-    today = _today()
+    today = on or _today()
     with transaction.atomic():
         _post(c, "PAID", actor, today)
         payable.status = "SETTLED"

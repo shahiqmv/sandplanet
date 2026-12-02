@@ -1675,7 +1675,7 @@ def transfer_schedule(payables):
     return wb
 
 
-def settle_salary_payable(payable, actor, ref):
+def settle_salary_payable(payable, actor, ref, on=None):
     """Finance has transferred one person's salary.
 
     Locking the run already booked the labour as Incurred; this posts the
@@ -1685,7 +1685,7 @@ def settle_salary_payable(payable, actor, ref):
     payment to mark off, so it closes when the people do.
     """
     payable.status = "SETTLED"
-    payable.settled_on = date.today()
+    payable.settled_on = on or date.today()
     payable.settled_ref = ref or ""
     payable.save(update_fields=["status", "settled_on", "settled_ref"])
     line = payable.payroll_line

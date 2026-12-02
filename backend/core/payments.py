@@ -301,8 +301,6 @@ def _create_permit_renewals(doc, parsed, user):
 
 
 def _create_salary_advances(doc, parsed, data):
-    from datetime import date
-
     from .models import SalaryAdvance
 
     # First deduction period: caller may name it; else the month after the PYR
@@ -484,6 +482,12 @@ def pyr_action(request, doc, action_name):
                                        "the paid amount differs."}, status=400)
         final = vouchers.is_final(line, doc=doc) if line else True
         before = vouchers.paid_so_far(doc=doc) if line else Decimal("0")
+        # the day the money left the bank: as given, else the day the
+        # accountant checked the voucher (accounts 2026-12-02)
+        paid_on, bad = vouchers.payment_date(
+            data.get("paid_date"), line.voucher if line else None)
+        if bad:
+            return Response({"detail": bad}, status=400)
         # A USD request posts to the (MVR) cost ledger converted at the rate
         # applied when paying — entered, else the company MVR-per-USD rate.
         if pr.currency == "USD":
@@ -503,7 +507,7 @@ def pyr_action(request, doc, action_name):
         else:
             ledger_amount = amount_paid
         pr.amount_paid = before + amount_paid
-        pr.paid_date = data.get("paid_date") or date.today()
+        pr.paid_date = paid_on
         pr.payment_ref = data.get("payment_ref", "")
         pr.payment_method = data.get("payment_method", pr.payment_method)
         pr.variance_reason = variance
@@ -585,7 +589,7 @@ def pyr_action(request, doc, action_name):
                 bonds.on_pyr_paid(doc, user)
         if line:
             vouchers.mark_line_paid(line, amount_paid, user,
-                                    pr.payment_ref)
+                                    pr.payment_ref, on=paid_on)
         if final:
             _set_status(doc, "PAID", "PAY", user, comment)
         else:

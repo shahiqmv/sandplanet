@@ -63,16 +63,19 @@ RULES = [
      "When the supplier's tax invoice is entered under Purchase invoices: "
      "debit the cost and input GST at the invoice's own figures, on its "
      "date; credit the supplier (payable). When the supplier is paid: debit "
-     "the supplier; credit the bank account on the voucher — so a payment "
-     "made before the invoice stands as an advance on the supplier's "
-     "account until the invoice arrives. A purchase with no invoice entered "
+     "the supplier; credit the account its voucher is paid from, one line "
+     "for each supplier — as the bank statement shows them — on the day the "
+     "payment was made. A payment made before the invoice stands as an "
+     "advance on the supplier's account until the invoice arrives. A "
+     "purchase with no invoice entered "
      "yet is posted at its order value when it is authorised (the order "
      "signed, or the cash purchase approved on a voucher), and that entry "
      "gives way to the invoice — unless it was authorised on or after the "
      "date below, from which a purchase waits for its invoice."),
     ("payment_requests", "P_PYR", "Payment requisitions",
-     "When a requisition is paid: debit its cost; credit the bank account on "
-     "the voucher. A salary advance is debited to staff advances, a petty "
+     "When a requisition is paid: debit its cost; credit the account the "
+     "voucher is paid from — a bank account, or cash in hand where it was "
+     "paid in cash. A salary advance is debited to staff advances, a petty "
      "cash top-up to petty cash, a payroll payment to wages payable, an "
      "import charge to goods in transit."),
     ("petty_cash", "P_PETTY", "Petty cash spending",
@@ -236,12 +239,18 @@ class Ctx:
         return a
 
     def bank(self, bank_account, what):
-        """The ledger account of one of the company's bank accounts."""
+        """The ledger account of one of the company's bank accounts — or
+        Cash in hand, where the account a payment names is the cash kept in
+        the office (accounts 2026-12-02: a salary paid in cash is credited
+        to the cash book, not to a bank)."""
         if bank_account is None:
             raise Hold(f"{what} names no bank account")
         if bank_account.id not in self._bank:
-            self._bank[bank_account.id] = LedgerAccount.objects.filter(
+            a = LedgerAccount.objects.filter(
                 bank_account=bank_account).first()
+            if a is None and bank_account.is_cash:
+                a = self.account("CASH_IN_HAND")
+            self._bank[bank_account.id] = a
         a = self._bank[bank_account.id]
         if a is None:
             raise Hold(f"bank account “{bank_account.label}” is not in the "
@@ -638,7 +647,9 @@ def _cost_rows(source, states, start, **extra):
             .select_related("cost_head", "cost_head__ledger_account", "site",
                             "document", "document_line", "ipr_milestone",
                             "ipr_milestone__voucher",
-                            "ipr_milestone__voucher__debit_account")
+                            "ipr_milestone__voucher__debit_account",
+                            "voucher_line", "voucher_line__voucher",
+                            "voucher_line__voucher__debit_account")
             .order_by("posted_on", "id"))
 
 
@@ -707,6 +718,10 @@ def _purchases(ctx, hold):
         key = f"{'PRI' if state == 'INCURRED' else 'PRP'}:{doc_id}:{on}"
         try:
             e = Entry(key, on, what, ref, doc_id)
+            # what left for each supplier, and from which voucher: the bank
+            # shows one transfer a supplier, never the request's total
+            # (accounts 2026-12-02)
+            out = OrderedDict()
             for r in rows:
                 vendor = (r.document_line.vendor if r.document_line_id
                           else "") or ""
@@ -724,19 +739,30 @@ def _purchases(ctx, hold):
                     e.add(ap, -amt, party=vendor,
                           fc=-q2(native) if fcur else None, fc_currency=fcur)
                 else:
-                    e.add(ap, ctx.mvr(r.amount, ccy), party=vendor,
+                    amt = ctx.mvr(r.amount, ccy)
+                    e.add(ap, amt, party=vendor,
                           fc=q2(r.amount) if fcur else None, fc_currency=fcur)
-            if state == "PAID":
-                paid = e.out_of_balance()
-                if paid:
-                    # a dollar purchase is paid in dollars from a dollar
-                    # account: carry what actually left it, not the rufiyaa
-                    # back-worked at the rate (owner 2026-10-25)
-                    ccy = (rows[0].currency or BASE).upper()
-                    native = (sum((r.amount for r in rows), Decimal("0"))
-                              if ccy != BASE else paid)
-                    e.bank(_voucher_bank(ctx, what, document=doc), -paid,
-                           ccy, -native, ctx)
+                    pv = r.voucher_line.voucher if r.voucher_line_id else None
+                    was = out.setdefault(
+                        (vendor, pv.id if pv else 0, ccy),
+                        [ZERO, ZERO, pv, r.voucher_line])
+                    was[0] += amt
+                    was[1] += r.amount
+            for (vendor, _pv, ccy), (paid, native, pv, vl) in out.items():
+                if not paid:
+                    continue
+                # a payment tied to its voucher line left from that
+                # voucher's account; an older one, from the request's
+                # latest voucher
+                bank = (ctx.bank(pv.debit_account, f"voucher {pv.ref}")
+                        if pv is not None
+                        else _voucher_bank(ctx, what, document=doc))
+                # a dollar purchase is paid in dollars from a dollar
+                # account: carry what actually left it, not the rufiyaa
+                # back-worked at the rate (owner 2026-10-25)
+                e.bank(bank, -paid, ccy, -(native if ccy != BASE else paid),
+                       ctx, party=vendor,
+                       description=(vl.paid_ref if vl is not None else ""))
             if e.lines():
                 yield e
         except Hold as h:

@@ -596,6 +596,12 @@ def pr_vendor_payment(request, ref):
     if (line.amount_cash or 0) > 0 and pv_line is None:
         return Response({"detail": f"{line.vendor} is not on an approved "
                                    "voucher yet."}, status=400)
+    # the day the money left the bank, which is not always the day the slip
+    # is filed here (accounts 2026-12-02)
+    paid_on, bad = vouchers.payment_date(
+        request.data.get("paid_date"), pv_line.voucher if pv_line else None)
+    if bad:
+        return Response({"detail": bad}, status=400)
     line.action_taken = payment_ref
     line.save(update_fields=["action_taken"])
 
@@ -624,7 +630,8 @@ def pr_vendor_payment(request, ref):
 
     from . import costing
     with costing.for_line(pv_line):
-        post_pr_vendor_paid(pr, line, request.user, payment_ref, side="cash")
+        post_pr_vendor_paid(pr, line, request.user, payment_ref, side="cash",
+                            posted_on=paid_on)
     if pv_line is not None:
         # the line is paid once every supplier on it is
         rows = vouchers.line_pr_rows(pv_line)
@@ -632,7 +639,7 @@ def pr_vendor_payment(request, ref):
             action_taken="").count()
         if done == len(rows):
             vouchers.mark_line_paid(pv_line, pv_line.amount, request.user,
-                                    payment_ref)
+                                    payment_ref, on=paid_on)
     # status follows the vendor rows (slip for cash, PO for credit)
     old = pr.status
     advance_pr_settlement(pr, request.user)

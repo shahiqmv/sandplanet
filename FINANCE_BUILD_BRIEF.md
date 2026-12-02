@@ -427,13 +427,52 @@ changed ("New Accounting System"), and these follow it:
   off and counted; a trading credit note stays among the other entries on
   the GST account for the accountant to place (box 8, or against sales).
 
-Not done, and why: the payment entry is dated when Finance records the
-payment, not when the signatory approves the voucher — the bank side has to
-carry the day the money left for the reconciliation to work. Import
-suppliers still post Dr goods in transit / Cr bank with no payable, so they
-have no account on the supplier ledger. Rent, utilities and subcontract
-valuations keep their own bill numbers and are not on the input tax
-statement yet.
+Not done, and why: import suppliers still post Dr goods in transit / Cr
+bank with no payable, so they have no account on the supplier ledger. Rent,
+utilities and subcontract valuations keep their own bill numbers and are not
+on the input tax statement yet.
+
+## The payment entries, as accounts need them (2026-12-02)
+
+What accounts raised once they began agreeing the bank.
+
+- **The day a payment is dated.** A payment was dated the day Finance filed
+  its slip, which is days after the transfer where the signatory approves
+  the voucher later — so the books and the bank statement disagreed. A
+  payment now carries the day the money left the bank: the record-payment
+  form has a **Paid on** date, which opens on the day the accountant
+  checked the voucher (accounts check a voucher the day they put the
+  transfer through) and can be changed; with no check it is today. It is
+  refused in the future and on or before the books' lock date. `vouchers.
+  payment_date`, threaded through the requisition, purchase-supplier and
+  payable payments. Overseas TTs are recorded on the Import Payments page
+  and are unchanged.
+- **A date already recorded, put right.** On a paid line, *change date*
+  (Finance) → `vouchers.redate_payment`: each of the payment's cost rows is
+  reversed on the day it stood on and posted again on the right one — the
+  cost ledger stays append-only — and the dates the payment gave its
+  source move with it (the line, the requisition's paid date, the
+  payable's settled date, the rent due or bill). The books re-post on the
+  next run. A payment recorded before payments were tied to their voucher
+  line (27 Oct 2026) can't be re-dated this way.
+- **One line on the bank for each supplier.** A purchase request paying
+  several suppliers on a day credited the bank once with the total; the
+  statement shows a transfer a supplier. The payment entry now credits the
+  account once per supplier, with the supplier as the party and the
+  transfer reference as the description, and takes the account from the
+  voucher each supplier was paid on (one payee a voucher since 19 Nov) —
+  a payment not tied to a line still falls back to the request's latest
+  voucher.
+- **Cash.** A salary handed over in cash was credited to the bank on its
+  voucher. A company bank account can now be marked **cash kept in the
+  office** (`CompanyBankAccount.is_cash`, mig 0317; Company → Bank
+  accounts, Admin): a voucher "paid from" it is a cash payment and the
+  books credit Cash in hand (role `CASH_IN_HAND`), not a bank. It is never
+  given its own account under the banks, never the invoices' pay-to. The
+  account a voucher is paid from can be changed at any status, so a cash
+  payment already posted to the bank is corrected by changing it. The
+  requisition's own "payment method" is what the raiser asked for, not how
+  Finance paid, and the books do not read it.
 
 ## Rent the company pays (built 2026-10-02, `core/rent.py`)
 

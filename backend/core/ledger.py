@@ -290,8 +290,11 @@ def sync_bank_accounts(actor=None):
         return 0
     used = set(LedgerAccount.objects.values_list("code", flat=True))
     made = 0
+    # cash kept in the office is the chart's own Cash in hand, not one more
+    # account under the banks
     for b in CompanyBankAccount.objects.filter(
-            ledger_account__isnull=True).order_by("sort_order", "id"):
+            ledger_account__isnull=True, is_cash=False).order_by(
+            "sort_order", "id"):
         n = int(banks.code) + 1 if banks.code.isdigit() else 1
         while str(n) in used:
             n += 1

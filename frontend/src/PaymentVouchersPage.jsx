@@ -75,6 +75,8 @@ const mono = { fontFamily: "var(--font-mono)" };
 // The voucher's own date. It was in the payload all along and shown nowhere,
 // so a page of 574 vouchers gave no sense of when any of them was raised
 // (owner 2026-08-29).
+// today, as the date inputs write it, on the user's own clock
+const todayIso = () => new Date().toLocaleDateString("en-CA");
 const shortDate = (d) => (d
   ? new Date(d).toLocaleDateString(undefined,
       { day: "2-digit", month: "short", year: "numeric" })
@@ -195,6 +197,10 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
   // entered per payment (owner 2026-08-13).
   const [companyFx, setCompanyFx] = useState(null);
   const [paySlip, setPaySlip] = useState(null);
+  // The day the money left the bank, which the books and the bank
+  // reconciliation go by — not the day the slip is filed (accounts
+  // 2026-12-02). It opens on the day the accountant checked the voucher.
+  const [payDate, setPayDate] = useState("");
 
   // The signatory's queue loads a full batch at a time, so "select all"
   // covers what is waiting rather than the first screenful.
@@ -628,7 +634,11 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
                                         padding: "10px 0" }}>
                             {l.doc_type === "PYR" && (
                               <PayLinePyr l={l} payKey={payKey}
-                                startPay={startPay}
+                                startPay={(k, a) => startPay(k, a,
+                                                             pv.checked_on)}
+                                paidOn={<PaidOn l={l} busy={busy}
+                                  onSave={(on) => redate(pv.ref, l.line_id,
+                                                         on)} />}
                                 form={payFormFields({ amount: true,
                                   usd: l.currency === "USD",
                                   onSave: () => payPyr(l.ref, l.amount,
@@ -636,7 +646,11 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
                             )}
                             {l.doc_type === "PR" && (
                               <PayLinePr l={l} payKey={payKey}
-                                startPay={startPay}
+                                startPay={(k, a) => startPay(k, a,
+                                                             pv.checked_on)}
+                                paidOn={<PaidOn l={l} busy={busy}
+                                  onSave={(on) => redate(pv.ref, l.line_id,
+                                                         on)} />}
                                 fields={(row) => payFormFields({
                                   onSave: () => payVendor(l.ref,
                                                           row.line_id) })} />
@@ -662,6 +676,9 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
                                     alignItems: "center", flexWrap: "wrap" }}>
                                     <span style={{ color: "var(--green-fg)" }}>
                                       ✓ paid · {l.payment_ref || "—"}</span>
+                                    <PaidOn l={l} busy={busy}
+                                      onSave={(on) => redate(pv.ref,
+                                                             l.line_id, on)} />
                                     {l.slip_url ? (
                                       <a href={l.slip_url} target="_blank"
                                          rel="noreferrer">slip</a>
@@ -684,7 +701,8 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
                                     <div style={{ marginTop: 6 }}>
                                       <Btn variant="primary"
                                         onClick={() => startPay(
-                                          `pay:${l.payable_id}`)}>
+                                          `pay:${l.payable_id}`, null,
+                                          pv.checked_on)}>
                                         Record payment</Btn>
                                     </div>
                                   )}
@@ -727,14 +745,21 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
   // handler React logs that and carries on, so it sat unnoticed; called from
   // an effect it unmounts the whole tree and the page goes blank, which is
   // how it finally showed itself (2026-08-29).
-  const startPay = (key, amount) => {
+  const startPay = (key, amount, on) => {
     setPayKey(key); setPayRef(""); setPayVariance("");
     setPayAmount(amount != null ? String(amount) : ""); setPaySlip(null);
+    setPayDate(on || todayIso());
   };
   const cancelPay = () => {
     setPayKey(null); setPayRef(""); setPayAmount(""); setPayVariance("");
-    setPaySlip(null);
+    setPaySlip(null); setPayDate("");
   };
+  // A payment recorded on the wrong day, put on the day the money left.
+  const redate = (pvRef, lineId, on) => run(async () => {
+    await api(`/payment-vouchers/${pvRef}/actions/payment-date`,
+              { method: "POST", body: { line_id: lineId, paid_date: on } });
+    reload();
+  });
 
   const payPyr = (ref, requested, isUsd) => run(async () => {
     if (!payRef.trim()) throw new Error("A payment reference is required.");
@@ -742,6 +767,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
     fd.append("amount_paid", payAmount || requested);
     fd.append("payment_ref", payRef);
     fd.append("variance_reason", payVariance);
+    if (payDate) fd.append("paid_date", payDate);
     if (paySlip) fd.append("file", paySlip);
     await apiUpload(`/documents/${ref}/actions/pay`, fd);
     cancelPay(); reload();
@@ -752,6 +778,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
     const fd = new FormData();
     fd.append("line_id", lineId);
     fd.append("payment_ref", payRef);
+    if (payDate) fd.append("paid_date", payDate);
     if (paySlip) fd.append("file", paySlip);
     await apiUpload(`/pr/${prRef}/vendor-payment`, fd);
     cancelPay(); reload();
@@ -763,6 +790,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
     const fd = new FormData();
     fd.append("payable_id", payableId);
     fd.append("payment_ref", payRef);
+    if (payDate) fd.append("paid_date", payDate);
     if (paySlip) fd.append("file", paySlip);
     await apiUpload(`/payment-vouchers/${pvRef}/actions/settle-payable`, fd);
     cancelPay(); reload();
@@ -804,6 +832,13 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
       <input value={payRef} onChange={(e) => setPayRef(e.target.value)}
              placeholder="Transfer / cheque ref"
              style={{ ...inputStyle, width: 180 }} />
+      <label style={{ fontSize: 13, color: "var(--muted)" }}
+             title={"The day the money left the bank. The books and the bank "
+                    + "reconciliation go by this date, not by the day the "
+                    + "slip is filed."}>
+        Paid on <input type="date" value={payDate} max={todayIso()}
+                       onChange={(e) => setPayDate(e.target.value)}
+                       style={{ ...inputStyle, width: 150 }} /></label>
       <label style={{ fontSize: 13, color: "var(--muted)" }}>
         Slip <input type="file"
                     onChange={(e) => setPaySlip(e.target.files[0])} /></label>
@@ -1212,6 +1247,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
                           || b.currency === pv.currency).map((b) => (
                           <option key={b.id} value={b.id}>
                             {b.label}{b.currency ? ` (${b.currency})` : ""}
+                            {b.is_cash ? " — cash" : ""}
                           </option>
                         ))}
                       </select>
@@ -1368,8 +1404,41 @@ function VoucherModal({ pv, onClose, error, children }) {
   );
 }
 
+// The day a line was paid, and — for a slip filed days after the transfer —
+// the way to put it right (accounts 2026-12-02). The books are re-dated on
+// their next run.
+function PaidOn({ l, busy, onSave }) {
+  const [on, setOn] = useState(null);       // null = not editing
+  if (!l.paid_on) return null;
+  const link = { border: "none", background: "none", padding: 0,
+                 cursor: "pointer", color: "var(--sky)", fontSize: 12.5,
+                 fontFamily: "inherit" };
+  if (on == null) return (
+    <span style={{ fontSize: 12.5, color: "var(--muted)",
+                   whiteSpace: "nowrap" }}>
+      paid on {shortDate(l.paid_on)}{" · "}
+      <button style={link} onClick={() => setOn(l.paid_on)}
+              title={"The day the money left the bank, if that was not the "
+                     + "day shown"}>change date</button>
+    </span>
+  );
+  return (
+    <span style={{ display: "inline-flex", gap: 6, alignItems: "center",
+                   fontSize: 12.5 }}>
+      <input type="date" value={on} max={todayIso()}
+             onChange={(e) => setOn(e.target.value)}
+             style={{ ...inputStyle, padding: "2px 6px", width: 140 }} />
+      <button style={link} disabled={busy || !on || on === l.paid_on}
+              onClick={async () => { await onSave(on); setOn(null); }}>
+        Save</button>
+      <button style={{ ...link, color: "var(--muted)" }}
+              onClick={() => setOn(null)}>Cancel</button>
+    </span>
+  );
+}
+
 // A single PYR line in the disbursement panel
-function PayLinePyr({ l, payKey, startPay, form }) {
+function PayLinePyr({ l, payKey, startPay, form, paidOn }) {
   const key = `pyr:${l.ref}`;
   return (
     <div>
@@ -1380,9 +1449,12 @@ function PayLinePyr({ l, payKey, startPay, form }) {
         <span style={{ fontFamily: "var(--font-mono)", fontSize: 13.5,
                        fontWeight: 600 }}>{cur(l.amount, l.currency)}{partNote(l)}</span>
         {l.paid ? (
-          <span style={{ color: "var(--green-fg)", fontSize: 13,
-                         marginLeft: "auto" }}>
-            ✓ paid · {l.payment_ref || "—"}</span>
+          <span style={{ marginLeft: "auto", display: "flex", gap: 10,
+                         alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{ color: "var(--green-fg)", fontSize: 13 }}>
+              ✓ paid · {l.payment_ref || "—"}</span>
+            {paidOn}
+          </span>
         ) : payKey === key ? null : (
           <Btn variant="secondary" style={{ marginLeft: "auto" }}
                onClick={() => startPay(key, l.amount)}>Record payment</Btn>
@@ -1394,13 +1466,15 @@ function PayLinePyr({ l, payKey, startPay, form }) {
 }
 
 // A PR line expands to its vendor rows for the disbursement panel
-function PayLinePr({ l, payKey, startPay, fields }) {
+function PayLinePr({ l, payKey, startPay, fields, paidOn }) {
   return (
     <div>
-      <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+      <div style={{ display: "flex", gap: 10, alignItems: "center",
+                    flexWrap: "wrap" }}>
         <RefStamp small>{l.ref}</RefStamp>
         <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
           procurement · pay each vendor</span>
+        <span style={{ marginLeft: "auto" }}>{paidOn}</span>
       </div>
       <table style={{ width: "100%", borderCollapse: "collapse",
                       marginTop: 6 }}>

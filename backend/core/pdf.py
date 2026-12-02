@@ -130,7 +130,8 @@ def _primary_bank():
     from .models import CompanyBankAccount
     b = (CompanyBankAccount.objects.filter(is_active=True, is_primary=True)
          .first()
-         or CompanyBankAccount.objects.filter(is_active=True).first())
+         or CompanyBankAccount.objects.filter(is_active=True,
+                                              is_cash=False).first())
     if b:
         return {"name": b.bank_name, "account_name": b.account_name,
                 "account_no": b.account_no, "currency": b.currency,

@@ -145,18 +145,23 @@ def _bank_dict(b):
             "branch": b.branch, "account_name": b.account_name,
             "account_no": b.account_no, "currency": b.currency,
             "swift": b.swift, "iban": b.iban, "is_active": b.is_active,
-            "is_primary": b.is_primary, "sort_order": b.sort_order}
+            "is_primary": b.is_primary, "is_cash": b.is_cash,
+            "sort_order": b.sort_order}
 
 
 BANK_FIELDS = ("label", "bank_name", "branch", "account_name", "account_no",
                "currency", "swift", "iban", "is_active", "is_primary",
-               "sort_order")
+               "is_cash", "sort_order")
 _BANK_STR = ("label", "bank_name", "branch", "account_name", "account_no",
              "currency", "swift", "iban")
 
 
 def _apply_primary(bank):
-    """A primary account is the invoice 'pay to' — only one at a time."""
+    """A primary account is the invoice 'pay to' — only one at a time, and
+    never the cash box."""
+    if bank.is_cash and bank.is_primary:
+        bank.is_primary = False
+        bank.save(update_fields=["is_primary"])
     if bank.is_primary:
         CompanyBankAccount.objects.exclude(pk=bank.pk).filter(
             is_primary=True).update(is_primary=False)
@@ -174,6 +179,7 @@ def bank_accounts(request):
             **{f: request.data.get(f, "") for f in _BANK_STR},
             is_active=bool(request.data.get("is_active", True)),
             is_primary=bool(request.data.get("is_primary", False)),
+            is_cash=bool(request.data.get("is_cash", False)),
             sort_order=int(request.data.get("sort_order") or 0))
         _apply_primary(b)
         return Response(_bank_dict(b), status=201)

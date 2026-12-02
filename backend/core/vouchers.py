@@ -6,6 +6,7 @@ the commitment point — it replaces the per-document authorise step. Queried
 lines return to their raiser; approved lines commit their source
 requisition and become payable.
 """
+from datetime import date
 from decimal import Decimal
 
 from django.db import transaction
@@ -222,10 +223,48 @@ def is_final(line, doc=None, payable=None, milestone=None):
         pk=line.pk).exists()
 
 
-def mark_line_paid(line, amount, actor, ref="", local=None):
+def checked_on(pv):
+    """The day the accountant checked this voucher. Accounts check a voucher
+    on the day they put its payment through at the bank, so it is the day
+    the money leaves — whatever day the slip is filed here afterwards
+    (accounts 2026-12-02)."""
+    a = (Approval.objects.filter(document=pv, action="CHECK")
+         .order_by("-acted_at").first())
+    return timezone.localtime(a.acted_at).date() if a else None
+
+
+def payment_date(raw, voucher=None, or_today=True):
+    """(date, error): the day a payment left the bank. The books date the
+    payment by it, and a bank statement is reconciled against it, so it is
+    the bank's day, not the day somebody got round to filing the slip.
+    Given, it is taken as given; not given, it is the day the accountant
+    checked the voucher, and today where there was no check (or None, for
+    a caller that works out its own today)."""
+    from . import ledger
+    today = timezone.localdate()
+    lock = ledger.lock_date()
+    if raw in (None, ""):
+        on = checked_on(voucher) if voucher is not None else None
+        if on is None or on > today or (lock and on <= lock):
+            on = today if or_today else None
+        return on, None
+    try:
+        on = raw if isinstance(raw, date) else date.fromisoformat(
+            str(raw)[:10])
+    except ValueError:
+        return None, "The payment date is not a date."
+    if on > today:
+        return None, "The payment date can't be in the future."
+    if lock and on <= lock:
+        return None, (f"The books are closed up to {lock:%d %b %Y} — a "
+                      "payment can't be dated on or before that.")
+    return on, None
+
+
+def mark_line_paid(line, amount, actor, ref="", local=None, on=None):
     line.paid_amount = amount
     line.paid_local = local
-    line.paid_on = timezone.localdate()
+    line.paid_on = on or timezone.localdate()
     line.paid_ref = (ref or "")[:120]
     line.paid_by = actor
     line.save(update_fields=["paid_amount", "paid_local", "paid_on",
@@ -381,13 +420,14 @@ def awaiting_payables():
     return qs.exclude(id__in=spent)
 
 
-def settle_payable(payable, actor, ref, voucher=None):
+def settle_payable(payable, actor, ref, voucher=None, on=None):
     """Finance pays a voucher-approved credit payable: posts the PAID leg for
     the source and marks the payable SETTLED (owner 2026-07-15) — or, for one
     part of a payable paid in parts, that part's share, the payable settling
     with the last (owner 2026-10-27). A PR supplier's payable paid tells
-    Procurement, as a cash payment does (owner 2026-11-17)."""
-    err = _settle_payable(payable, actor, ref, voucher)
+    Procurement, as a cash payment does (owner 2026-11-17). `on` is the day
+    the money left the bank; today unless said."""
+    err = _settle_payable(payable, actor, ref, voucher, on)
     if not err and payable.document_id \
             and payable.document.doc_type == "PR":
         from .notify import notify_pr_paid
@@ -396,7 +436,7 @@ def settle_payable(payable, actor, ref, voucher=None):
     return err
 
 
-def _settle_payable(payable, actor, ref, voucher=None):
+def _settle_payable(payable, actor, ref, voucher=None, on=None):
     if payable.status != "OUTSTANDING":
         return "This payable is already settled or cancelled."
     line = unpaid_line(payable=payable, voucher=voucher)
@@ -404,16 +444,16 @@ def _settle_payable(payable, actor, ref, voucher=None):
         final = is_final(line, payable=payable)
         whole_line = final and line.amount == payable.amount
         if not whole_line:
-            return _settle_part(payable, line, actor, ref, final)
+            return _settle_part(payable, line, actor, ref, final, on)
         with costing.for_line(line):
-            err = _settle_whole(payable, actor, ref)
+            err = _settle_whole(payable, actor, ref, on)
         if not err:
-            mark_line_paid(line, line.amount, actor, ref)
+            mark_line_paid(line, line.amount, actor, ref, on=on)
         return err
-    return _settle_whole(payable, actor, ref)
+    return _settle_whole(payable, actor, ref, on)
 
 
-def _settle_part(payable, line, actor, ref, final):
+def _settle_part(payable, line, actor, ref, final, on=None):
     """One part of a payable: its share of the cost Paid, tagged to the
     line; the payable and what it pays for settle with the last part."""
     if payable.payroll_line_id:
@@ -422,7 +462,7 @@ def _settle_part(payable, line, actor, ref, final):
 
     def part(v):
         return share(Decimal(str(v or 0)), line, lines, payable.amount)
-    today = timezone.localdate()
+    today = on or timezone.localdate()
     with transaction.atomic(), costing.for_line(line):
         if payable.rent_due_id:
             from . import rent
@@ -435,12 +475,14 @@ def _settle_part(payable, line, actor, ref, final):
             costing.post(site=payable.document.site,
                          cost_head=_subcontract_head(), state="PAID",
                          source="SUBCONTRACT", amount=part(payable.amount),
-                         document=payable.document, actor=actor)
+                         document=payable.document, actor=actor,
+                         posted_on=today)
         else:
             from .procurement import post_pr_vendor_paid
             post_pr_vendor_paid(payable.document, payable.document_line,
-                                actor, ref or "", side="credit", part=part)
-        mark_line_paid(line, line.amount, actor, ref)
+                                actor, ref or "", side="credit", part=part,
+                                posted_on=today)
+        mark_line_paid(line, line.amount, actor, ref, on=today)
         if final:
             payable.status = "SETTLED"
             payable.settled_on = today
@@ -466,26 +508,26 @@ def _settle_part(payable, line, actor, ref, final):
     return None
 
 
-def _settle_whole(payable, actor, ref):
+def _settle_whole(payable, actor, ref, on=None):
     if payable.rent_due_id:
         from . import rent
-        rent.settle_due(payable, actor, ref or "")
+        rent.settle_due(payable, actor, ref or "", on=on)
         return None
     if payable.bill_charge_id:
         from . import bills
-        bills.settle_charge(payable, actor, ref or "")
+        bills.settle_charge(payable, actor, ref or "", on=on)
         return None
     if payable.document.doc_type == "SVC":
         from . import subcontract
-        subcontract.settle_svc_payable(payable, actor, ref or "")
+        subcontract.settle_svc_payable(payable, actor, ref or "", on=on)
         return None
     if payable.payroll_line_id:
         from . import payroll
-        payroll.settle_salary_payable(payable, actor, ref or "")
+        payroll.settle_salary_payable(payable, actor, ref or "", on=on)
         return None
     from .procurement import post_pr_vendor_paid
     post_pr_vendor_paid(payable.document, payable.document_line, actor,
-                        ref or "", side="credit")
+                        ref or "", side="credit", posted_on=on)
     audit("document", payable.document_id, "PAYABLE_SETTLED", actor=actor,
           detail={"vendor": payable.vendor, "ref": ref})
     return None
@@ -1163,6 +1205,84 @@ def _reverse_rows(rows, actor):
             bill_charge=r.bill_charge, payroll_run=r.payroll_run,
             payroll_line=r.payroll_line, import_shipment=r.import_shipment,
             reversal_of=r, actor=actor)
+
+
+def redate_payment(line, on, actor):
+    """Put a recorded payment on the day it actually left the bank
+    (accounts 2026-12-02: a slip filed days after the transfer dated the
+    payment the day it was filed, and the books with it, so the bank
+    statement could not be agreed).
+
+    Nothing is edited: each of the payment's rows is reversed on the day it
+    stood on and posted again on the right one, and the dates the payment
+    gave its source — the line, the requisition, the payable and what it
+    paid for — move with it. The books follow on their next run. Returns an
+    error, or None."""
+    from . import ledger
+    from .models import CostPosting
+    pv = line.voucher
+    if pv.is_void:
+        return "This voucher is void."
+    rows = list(_live_rows(CostPosting.objects.filter(voucher_line=line)))
+    if line.paid_amount is None and not rows:
+        if _source_paid(line):
+            return ("This payment was recorded before payments were tied to "
+                    "their voucher line — its date can't be changed here.")
+        return "Nothing has been paid on this line yet."
+    was = line.paid_on
+    if was == on and all(r.posted_on == on for r in rows):
+        return f"It is already dated {on:%d %b %Y}."
+    lock = ledger.lock_date()
+    stood = [r.posted_on for r in rows] + ([was] if was else [])
+    if lock and any(d <= lock for d in stood):
+        return (f"The books are closed up to {lock:%d %b %Y}, and this "
+                "payment is inside that.")
+    with transaction.atomic():
+        for r in rows:
+            if r.posted_on == on:
+                continue
+            links = dict(
+                site=r.site, cost_head=r.cost_head, state=r.state,
+                source=r.source, currency=r.currency, document=r.document,
+                document_line=r.document_line,
+                petty_cash_entry=r.petty_cash_entry, ipr_line=r.ipr_line,
+                ipr_milestone=r.ipr_milestone, is_stock_pool=r.is_stock_pool,
+                staff_year=r.staff_year, staff_month=r.staff_month,
+                work_package=r.work_package, rent_due=r.rent_due,
+                bill_charge=r.bill_charge, payroll_run=r.payroll_run,
+                payroll_line=r.payroll_line,
+                import_shipment=r.import_shipment, actor=actor)
+            # off the day it stood on, so that day nets to nothing …
+            costing.post(amount=-r.amount, posted_on=r.posted_on,
+                         reversal_of=r, **links)
+            # … and on the day the money left
+            costing.post(amount=r.amount, posted_on=on, book=r.book,
+                         vehicle=r.vehicle, voucher_line=line, **links)
+        if was is not None:
+            line.paid_on = on
+            line.save(update_fields=["paid_on"])
+        # what took its date from this payment
+        if line.source_payable_id:
+            p = line.source_payable
+            if p.status == "SETTLED" and p.settled_on == was:
+                p.settled_on = on
+                p.save(update_fields=["settled_on"])
+                for obj in (p.rent_due if p.rent_due_id else None,
+                            p.bill_charge if p.bill_charge_id else None):
+                    if obj is not None and obj.paid_on == was:
+                        obj.paid_on = on
+                        obj.save(update_fields=["paid_on"])
+        elif line.source_document_id \
+                and line.source_document.doc_type == "PYR":
+            pr = line.source_document.payment_request
+            if pr.paid_date == was:
+                pr.paid_date = on
+                pr.save(update_fields=["paid_date"])
+    audit("document", pv.id, "PAYMENT_REDATED", actor=actor,
+          detail={"ref": pv.ref, "line": line.id,
+                  "from": was.isoformat() if was else None,
+                  "to": on.isoformat()})
+    return None
 
 
 def _cannot_unpay(line):

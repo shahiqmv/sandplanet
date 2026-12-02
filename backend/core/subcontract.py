@@ -1186,16 +1186,18 @@ def _svc_authorise(v, actor):
             due_date=date.today() + timedelta(days=days))
 
 
-def settle_svc_payable(payable, actor, ref):
+def settle_svc_payable(payable, actor, ref, on=None):
     """Finance pays a voucher-approved SVC payable: post the PAID cost leg,
-    mark the payable settled and the valuation PAID."""
+    mark the payable settled and the valuation PAID. `on` is the day the
+    money left, today unless said."""
     from . import costing
     doc = payable.document
+    on = on or date.today()
     costing.post(site=doc.site, cost_head=_subcontract_head(), state="PAID",
                  source="SUBCONTRACT", amount=payable.amount, document=doc,
-                 actor=actor)
+                 actor=actor, posted_on=on)
     payable.status = "SETTLED"
-    payable.settled_on = date.today()
+    payable.settled_on = on
     payable.settled_ref = ref or ""
     payable.save(update_fields=["status", "settled_on", "settled_ref"])
     if doc.status == "AUTHORISED":

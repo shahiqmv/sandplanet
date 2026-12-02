@@ -4,6 +4,7 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 
 from django.db.models import Count, Q
+from django.utils import timezone
 
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -205,8 +206,14 @@ def _line_info(line):
     return info
 
 
+def _line_with_date(line):
+    info = _line_info(line)
+    info["paid_on"] = line.paid_on
+    return info
+
+
 def _voucher_info(pv):
-    lines = [_line_info(ln) for ln in pv.voucher_lines.select_related(
+    lines = [_line_with_date(ln) for ln in pv.voucher_lines.select_related(
         "source_document__site",
         "source_milestone__order__document",
         "source_milestone__order__supplier",
@@ -218,14 +225,22 @@ def _voucher_info(pv):
     approved = [ln for ln in lines if ln["status"] == "APPROVED"]
     currency = lines[0]["currency"] if lines else "MVR"
     ba = pv.debit_account
+    approvals = list(pv.approvals.select_related("actor")
+                     .order_by("acted_at"))
+    checked = [a.acted_at for a in approvals if a.action == "CHECK"]
     return {
         "ref": pv.ref, "status": "VOID" if pv.is_void else pv.status,
+        # the day the accountant checked it: the day its payments are put
+        # through at the bank, so what a payment is dated unless said
+        "checked_on": (timezone.localtime(checked[-1]).date()
+                       if checked else None),
         # a salary batch has a bank list to download, a supplier voucher doesn't
         "has_salaries": any(ln.get("is_salary") for ln in lines),
         "is_void": pv.is_void, "void_reason": pv.void_reason,
         "debit_account": ({"id": ba.id, "label": ba.label,
                            "bank_name": ba.bank_name, "account_no": ba.account_no,
-                           "currency": ba.currency} if ba else None),
+                           "currency": ba.currency,
+                           "is_cash": ba.is_cash} if ba else None),
         "void_requested": bool(pv.void_requested_by_id) and not pv.is_void,
         "void_requested_by": (pv.void_requested_by.full_name
                               if pv.void_requested_by_id else None),
@@ -240,8 +255,7 @@ def _voucher_info(pv):
         "approvals": [{"action": a.action, "by": a.actor.full_name,
                        "role": a.actor_role, "at": a.acted_at,
                        "comment": a.comment}
-                      for a in pv.approvals.select_related("actor")
-                      .order_by("acted_at")],
+                      for a in approvals],
     }
 
 
@@ -1081,9 +1095,13 @@ def payment_voucher_action(request, ref, action):
         if line.paid_amount is not None:
             return Response({"detail": "This part is already paid."},
                             status=400)
-        err = vouchers.settle_payable(line.source_payable, user,
-                                      request.data.get("payment_ref") or "",
-                                      voucher=pv)
+        paid_on, err = vouchers.payment_date(request.data.get("paid_date"),
+                                             pv, or_today=False)
+        if not err:
+            err = vouchers.settle_payable(
+                line.source_payable, user,
+                request.data.get("payment_ref") or "", voucher=pv,
+                on=paid_on)
         if not err and request.FILES.get("file"):
             _file_payable_slip(pv, line, request.FILES["file"], user)
     elif action == "payable-slip":
@@ -1152,9 +1170,28 @@ def payment_voucher_action(request, ref, action):
                                  "void a voucher."}, status=403)
             reason = request.data.get("reason") or ""
         err = vouchers.void_voucher(pv, user, reason)
+    elif action == "payment-date":
+        # A payment recorded on the wrong day — the slip filed days after
+        # the transfer — put on the day the money left (accounts 2026-12-02)
+        if user.role not in ("FINANCE", "ADMIN"):
+            return Response({"detail": "Finance corrects a payment's date."},
+                            status=403)
+        line = pv.voucher_lines.filter(
+            pk=request.data.get("line_id") or 0).first()
+        if line is None:
+            return Response({"detail": "That is not a line on this "
+                             "voucher."}, status=400)
+        raw = request.data.get("paid_date")
+        if not raw:
+            return Response({"detail": "Give the date it was paid."},
+                            status=400)
+        paid_on, err = vouchers.payment_date(raw)
+        if not err:
+            err = vouchers.redate_payment(line, paid_on, user)
     elif action == "set-debit-account":
-        # Record (or back-fill) the bank account a voucher is paid from —
-        # allowed at any status; it doesn't move money (owner 2026-07-24).
+        # Record (or back-fill) the account a voucher is paid from — a bank
+        # account, or cash in hand — allowed at any status; it doesn't move
+        # money (owner 2026-07-24).
         if user.role not in ("FINANCE", "ADMIN"):
             return Response({"detail": "Finance sets the debit account."},
                             status=403)

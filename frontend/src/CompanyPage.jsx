@@ -376,7 +376,7 @@ export default function CompanyPage({ me }) {
 // "account credited" when Finance issues an official receipt. Separate from
 // the single "pay to" account printed on invoices above.
 const BLANK_ACC = { label: "", bank_name: "", branch: "", account_name: "",
-  account_no: "", currency: "USD", swift: "", iban: "" };
+  account_no: "", currency: "USD", swift: "", iban: "", is_cash: false };
 
 function BankAccounts() {
   const [accts, setAccts] = useState(null);
@@ -421,7 +421,9 @@ function BankAccounts() {
         The company’s bank accounts — picked as the “account credited” on client
         receipts and the “debit account” on payment vouchers. The
         <strong> primary</strong> account is the “pay to” shown on invoices.
-        Deactivating keeps past documents intact.
+        Cash kept in the office is added here too, marked as cash: a voucher
+        paid from it is a cash payment, and the books credit Cash in hand
+        instead of a bank. Deactivating keeps past documents intact.
       </p>
       {error && <p style={{ color: "#c0392b", fontSize: 13 }}>{error}</p>}
 
@@ -437,6 +439,9 @@ function BankAccounts() {
                   {a.is_primary && <span style={{ fontSize: 10, marginLeft: 6,
                     padding: "1px 6px", borderRadius: 4, background: "#e6f0f7",
                     color: "var(--sp-navy)", fontWeight: 700 }}>PRIMARY</span>}
+                  {a.is_cash && <span style={{ fontSize: 10, marginLeft: 6,
+                    padding: "1px 6px", borderRadius: 4, background: "#eef5e6",
+                    color: "#3d6b1f", fontWeight: 700 }}>CASH</span>}
                   {!a.is_active && <span style={{ fontSize: 11,
                     color: "#5a6b78" }}> (inactive)</span>}
                   <div style={{ fontSize: 11, color: "#5a6b78" }}>
@@ -445,7 +450,7 @@ function BankAccounts() {
                 </td>
                 <td style={{ padding: "6px 4px", textAlign: "right",
                              whiteSpace: "nowrap" }}>
-                  {a.is_active && !a.is_primary && (
+                  {a.is_active && !a.is_primary && !a.is_cash && (
                     <button onClick={() => makePrimary(a)}
                       style={linkBtn}>Make primary</button>
                   )}
@@ -481,6 +486,12 @@ function BankAccounts() {
                 style={{ ...inputStyle, width: "100%", marginTop: 3 }} />
             </label>
           ))}
+          <label style={{ display: "block", fontSize: 13, marginBottom: 10 }}>
+            <input type="checkbox" checked={!!draft.is_cash}
+              onChange={(e) => setDraft({ ...draft,
+                                          is_cash: e.target.checked })} />{" "}
+            This is cash kept in the office, not an account at a bank
+          </label>
           <button onClick={save} style={buttonStyle}>Save account</button>
           <button onClick={() => setDraft(null)}
             style={{ ...linkBtn, marginLeft: 10 }}>Cancel</button>

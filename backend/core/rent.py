@@ -202,10 +202,11 @@ def raise_dues(today=None, actor=None, contract=None, ahead=False):
     return out
 
 
-def settle_due(payable, actor, ref):
-    """Finance pays a rent payable off its voucher."""
+def settle_due(payable, actor, ref, on=None):
+    """Finance pays a rent payable off its voucher — `on` the day the
+    money left, today unless said."""
     due = payable.rent_due
-    today = _today()
+    today = on or _today()
     with transaction.atomic():
         _post(due, "PAID", actor, today)
         payable.status = "SETTLED"

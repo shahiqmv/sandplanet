@@ -5334,6 +5334,10 @@ class CompanyBankAccount(models.Model):
     iban = models.CharField(max_length=60, blank=True)
     is_active = models.BooleanField(default=True)
     is_primary = models.BooleanField(default=False)   # 'pay to' on invoices
+    # Cash kept in the office, not an account at a bank (accounts
+    # 2026-12-02): a voucher paid from it is paid in cash, and the books
+    # credit Cash in hand rather than a bank.
+    is_cash = models.BooleanField(default=False)
     sort_order = models.PositiveIntegerField(default=0)
     created_at = models.DateTimeField(auto_now_add=True)
 
