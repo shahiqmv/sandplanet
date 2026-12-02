@@ -307,6 +307,13 @@ function ReceiptForm({ form, setForm, ccy, claims, busy, onSave }) {
   );
 }
 
+// a column heading that stays put while its table scrolls beneath it
+// (its rule is drawn as a shadow: a collapsed table's border scrolls away)
+const stuck = { ...th, position: "sticky", top: 0, zIndex: 1,
+  background: "var(--sp-tint,#f5f8fb)", borderBottom: "none",
+  boxShadow: "inset 0 -2px 0 var(--sky)" };
+const sameName = (a, b) => (a || "").trim().toLowerCase()
+  === (b || "").trim().toLowerCase();
 const numCell = { ...inputStyle, width: 84, padding: "3px 5px", fontSize: 12,
   textAlign: "right" };
 
@@ -354,6 +361,11 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
   const c = d.claim;
   const w = d.waterfall;
   const editable = canEdit && c.status === "DRAFT";
+  // back charges earlier claims raised that this claim does not restate —
+  // and, of those, the ones the list being edited has not picked up either
+  const carried = d.carried_deductions || [];
+  const pending = carried.filter((dl) =>
+    !deds.some((row) => sameName(row.label, dl.label)));
   const measured = meta.basis === "MEASURED";
   // A discount line and a unit-BOQ lump bill are always valued by % complete,
   // even on a measured claim (the backend flags them is_percent_only).
@@ -442,26 +454,129 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
       </div>
       {error && <p style={{ color: "#c0392b", fontSize: 13 }}>{error}</p>}
 
-      {/* Line valuation */}
-      <div style={{ overflowX: "auto" }}>
+      {/* The summary first: on a long bill it was a scroll past every
+          line to reach it (owner 2026-12-02). */}
+      <div style={{ display: "flex", gap: 20, flexWrap: "wrap",
+                    margin: "8px 0 14px" }}>
+        <div style={{ flex: "1 1 320px", maxWidth: 420 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse",
+                          fontSize: 13 }}>
+            <tbody>
+              <W label="Value of work done (BOQ)" v={w.k1_work_done} ccy={ccy} />
+              {Number(w.k4_variations) !== 0 &&
+                <W label="Variations" v={w.k4_variations} ccy={ccy} />}
+              {Number(w.k2_material_on_site) !== 0 &&
+                <W label="Material on site" v={w.k2_material_on_site} ccy={ccy} />}
+              {Number(w.k3_material_off_site) !== 0 &&
+                <W label="Material off site" v={w.k3_material_off_site}
+                   ccy={ccy} />}
+              <W label="Gross cumulative" v={w.k_gross} ccy={ccy} strong />
+              {Number(w.advance_received) !== 0 &&
+                <W label="Advance received" v={w.advance_received} ccy={ccy} />}
+              <W label="Less advance recovery" v={-w.advance_recovered}
+                 ccy={ccy} neg />
+              {/* Back charges netted off before GST, above retention */}
+              {(d.deduction_lines || []).filter((dl) => dl.before_gst && dl.kind !== "WITHHELD").map((dl, i) => (
+                <W key={`pre-${i}`} label={`Less back charge — ${dl.label}`}
+                   v={-dl.cumulative} ccy={ccy} neg />
+              ))}
+              {/* ...and the ones an earlier claim raised that this claim
+                  does not restate: still deducted, so still listed */}
+              {carried.filter((dl) => dl.before_gst && dl.kind !== "WITHHELD").map((dl, i) => (
+                <W key={`cpre-${i}`} label={`Less back charge — ${dl.label}`}
+                   from={dl.from_ref} v={-dl.cumulative} ccy={ccy} neg />
+              ))}
+              {/* what the client holds against a snag; released when its
+                  running total comes down (owner 2026-10-07) */}
+              {(d.deduction_lines || []).filter((dl) => dl.kind === "WITHHELD").map((dl, i) => (
+                <W key={`wh-${i}`} label={`Less amount withheld — ${dl.label}`}
+                   v={-dl.cumulative} ccy={ccy} neg />
+              ))}
+              {carried.filter((dl) => dl.kind === "WITHHELD").map((dl, i) => (
+                <W key={`cwh-${i}`} label={`Less amount withheld — ${dl.label}`}
+                   from={dl.from_ref} v={-dl.cumulative} ccy={ccy} neg />
+              ))}
+              <W label="Less retention" v={-w.retention_held} ccy={ccy} neg />
+              {Number(w.retention_released) !== 0 &&
+                <W label="Add retention released" v={w.retention_released}
+                   ccy={ccy} />}
+              <W label="Net cumulative certified" v={w.net_cumulative}
+                 ccy={ccy} strong />
+              <W label="Less previously certified" v={-w.previously_certified}
+                 ccy={ccy} neg />
+              <W label="Net now due (ex-GST)" v={w.net_due} ccy={ccy} strong />
+              <W label={`Output GST @ ${pct(c.gst_pct)}%`} v={w.gst}
+                 ccy={ccy} />
+              <W label="Total incl. GST" v={w.total} ccy={ccy} strong />
+              {/* Back charges: GST-inclusive client contra, after GST */}
+              {(d.deduction_lines || []).filter((dl) => !dl.before_gst).map((dl, i) => (
+                <W key={i} label={`Less back charge — ${dl.label}`}
+                   v={-(dl.present ?? dl.cumulative)} ccy={ccy} neg />
+              ))}
+              {Number(w.deductions_present) !== 0 &&
+                <W label="Net amount to pay" v={w.net_to_pay} ccy={ccy} big />}
+            </tbody>
+          </table>
+          {/* After GST a back charge is taken on the claim that raises it
+              and never again, so an earlier one is not a line above — but
+              it is in the cumulative on the certificate. */}
+          {carried.some((dl) => !dl.before_gst) && (
+            <div style={{ fontSize: 11.5, color: "var(--muted)",
+                          padding: "6px 6px 0" }}>
+              Taken after GST on earlier claims, not again on this one:{" "}
+              {carried.filter((dl) => !dl.before_gst).map((dl, i) => (
+                <span key={i}>{i > 0 && " · "}{dl.label}{" "}
+                  {fmt(dl.cumulative)} ({dl.from_ref})</span>))}
+            </div>)}
+        </div>
+        <div style={{ flex: "1 1 240px", maxHeight: 420, overflowY: "auto" }}>
+          <div style={{ fontSize: 11, color: "var(--muted)",
+                        textTransform: "uppercase", letterSpacing: ".04em",
+                        marginBottom: 4 }}>By bill / section</div>
+          <table style={{ width: "100%", borderCollapse: "collapse",
+                          fontSize: 12 }}>
+            <thead><tr>
+              <th style={stuck}>Section</th>
+              <th style={{ ...stuck, textAlign: "right" }}>This claim</th>
+              <th style={{ ...stuck, textAlign: "right" }}>Cumulative</th>
+            </tr></thead>
+            <tbody>
+              {d.section_summary.map((s) => (
+                <tr key={s.section}>
+                  <td style={td}>{s.section}</td>
+                  <td style={{ ...td, textAlign: "right" }}>{fmt(s.current)}</td>
+                  <td style={{ ...td, textAlign: "right" }}>
+                    {fmt(s.cumulative)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+
+      {/* Line valuation. A long bill scrolls inside its own frame under
+          its headings, so the summary above and Save below stay a short
+          scroll away however many lines there are. */}
+      <div style={{ overflow: "auto", maxHeight: "72vh" }}>
         <table style={{ width: "100%", borderCollapse: "collapse",
                         fontSize: 12 }}>
           <thead><tr>
-            <th style={th}>Code</th><th style={th}>Description</th>
+            <th style={stuck}>Code</th><th style={stuck}>Description</th>
             {measured && <>
-              <th style={{ ...th, textAlign: "right" }}
+              <th style={{ ...stuck, textAlign: "right" }}
                   title="The BOQ / contract quantity for this line">
                 Contract qty</th>
-              <th style={{ ...th, textAlign: "right" }}>Rate</th>
+              <th style={{ ...stuck, textAlign: "right" }}>Rate</th>
             </>}
-            <th style={{ ...th, textAlign: "right" }}>Contract {ccy}</th>
-            <th style={{ ...th, textAlign: "right" }}>
+            <th style={{ ...stuck, textAlign: "right" }}>Contract {ccy}</th>
+            <th style={{ ...stuck, textAlign: "right" }}>
               {measured ? "Prev qty" : "Prev %"}</th>
-            <th style={{ ...th, textAlign: "right" }}>
+            <th style={{ ...stuck, textAlign: "right" }}>
               {measured ? "Qty done" : "% done"}</th>
-            <th style={{ ...th, textAlign: "right" }}>Previous</th>
-            <th style={{ ...th, textAlign: "right" }}>This claim</th>
-            <th style={{ ...th, textAlign: "right" }}>Cumulative</th>
+            <th style={{ ...stuck, textAlign: "right" }}>Previous</th>
+            <th style={{ ...stuck, textAlign: "right" }}>This claim</th>
+            <th style={{ ...stuck, textAlign: "right" }}>Cumulative</th>
           </tr></thead>
           <tbody>
             {d.lines.map((ln, i) => (
@@ -649,9 +764,22 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
                   one — which read as a broken deduction on SFR Villa 42
                   IPA-02 (owner 2026-10-05). Say what this claim takes. */}
               {(() => {
-                const prev = Number((d.deduction_lines || []).find((dl) =>
-                  (dl.label || "").trim().toLowerCase()
-                    === (row.label || "").trim().toLowerCase())?.previous || 0);
+                // what the name stood at before this claim: on this claim's
+                // saved line, or on the earlier claim it is continued from
+                const prev = Number(
+                  (d.deduction_lines || []).find((dl) =>
+                    sameName(dl.label, row.label))?.previous
+                  || carried.find((dl) =>
+                    sameName(dl.label, row.label))?.cumulative || 0);
+                // A new name while earlier ones are left off the list is
+                // how a running charge gets taken twice: say what it takes.
+                if (!prev && pending.length > 0 && (row.label || "").trim()
+                    && Number(row.cumulative_amount || 0) > 0) {
+                  return (
+                    <span style={{ fontSize: 11.5, color: "#b45309" }}>
+                      new on this claim · this claim takes all of it
+                    </span>);
+                }
                 if (!prev) return null;
                 const now = Number(row.cumulative_amount || 0) - prev;
                 return (
@@ -675,86 +803,47 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
             + Add line</button>
           <span style={{ marginLeft: 8, color: "var(--muted)" }}>
             (saved with “Save &amp; recalc”)</span>
+          {/* What earlier claims deducted that this list leaves out. It
+              all stays deducted — which is right for a charge raised once,
+              and wrong for a running one re-worded here (MXR IPA-03, owner
+              2026-12-02). The screen cannot tell which; it can say so. */}
+          {pending.length > 0 && (
+            <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 8,
+                          background: "#fff8e6",
+                          border: "1px solid #f0d58a" }}>
+              <div style={{ fontWeight: 600, color: "#8a6d00" }}>
+                Deducted on earlier claims, not on this list</div>
+              <div style={{ fontSize: 11.5, color: "#6b5a1e",
+                            margin: "2px 0 6px" }}>
+                These stay deducted as they stand; nothing more is taken for
+                them on this claim. A line above that replaces one of them
+                under a new name is taken <b>on top of it</b> — if its total
+                already includes the earlier amount, continue the earlier
+                line here and set it to 0.</div>
+              {pending.map((dl, i) => (
+                <div key={i} style={{ display: "flex", gap: 8, flexWrap: "wrap",
+                                      alignItems: "center", marginBottom: 3 }}>
+                  <b>{dl.label}</b>
+                  <span style={{ fontVariantNumeric: "tabular-nums" }}>
+                    {ccy} {fmt(dl.cumulative)}</span>
+                  <span style={{ color: "#6b5a1e" }}>
+                    {dl.kind === "WITHHELD" ? "withheld"
+                      : dl.before_gst ? "before GST" : "after GST"}
+                    {" · "}from {dl.from_ref}</span>
+                  <button style={{ ...ghostButton, padding: "1px 9px",
+                                   fontSize: 11.5 }}
+                    title={"Adds it to this claim's list at the same total. "
+                      + "Raise the total to deduct more, lower it to give "
+                      + "some back, or set 0 to close it."}
+                    onClick={() => setDeds([...deds, {
+                      label: dl.label, cumulative_amount: dl.cumulative,
+                      before_gst: !!dl.before_gst,
+                      kind: dl.kind || "BACK_CHARGE" }])}>
+                    Continue it on this claim</button>
+                </div>))}
+            </div>)}
         </div>
       )}
-
-      {/* Waterfall */}
-      <div style={{ display: "flex", gap: 20, flexWrap: "wrap",
-                    marginTop: 8 }}>
-        <div style={{ flex: "1 1 320px", maxWidth: 420 }}>
-          <table style={{ width: "100%", borderCollapse: "collapse",
-                          fontSize: 13 }}>
-            <tbody>
-              <W label="Value of work done (BOQ)" v={w.k1_work_done} ccy={ccy} />
-              {Number(w.k4_variations) !== 0 &&
-                <W label="Variations" v={w.k4_variations} ccy={ccy} />}
-              {Number(w.k2_material_on_site) !== 0 &&
-                <W label="Material on site" v={w.k2_material_on_site} ccy={ccy} />}
-              {Number(w.k3_material_off_site) !== 0 &&
-                <W label="Material off site" v={w.k3_material_off_site}
-                   ccy={ccy} />}
-              <W label="Gross cumulative" v={w.k_gross} ccy={ccy} strong />
-              {Number(w.advance_received) !== 0 &&
-                <W label="Advance received" v={w.advance_received} ccy={ccy} />}
-              <W label="Less advance recovery" v={-w.advance_recovered}
-                 ccy={ccy} neg />
-              {/* Back charges netted off before GST, above retention */}
-              {(d.deduction_lines || []).filter((dl) => dl.before_gst && dl.kind !== "WITHHELD").map((dl, i) => (
-                <W key={`pre-${i}`} label={`Less back charge — ${dl.label}`}
-                   v={-dl.cumulative} ccy={ccy} neg />
-              ))}
-              {/* what the client holds against a snag; released when its
-                  running total comes down (owner 2026-10-07) */}
-              {(d.deduction_lines || []).filter((dl) => dl.kind === "WITHHELD").map((dl, i) => (
-                <W key={`wh-${i}`} label={`Less amount withheld — ${dl.label}`}
-                   v={-dl.cumulative} ccy={ccy} neg />
-              ))}
-              <W label="Less retention" v={-w.retention_held} ccy={ccy} neg />
-              {Number(w.retention_released) !== 0 &&
-                <W label="Add retention released" v={w.retention_released}
-                   ccy={ccy} />}
-              <W label="Net cumulative certified" v={w.net_cumulative}
-                 ccy={ccy} strong />
-              <W label="Less previously certified" v={-w.previously_certified}
-                 ccy={ccy} neg />
-              <W label="Net now due (ex-GST)" v={w.net_due} ccy={ccy} strong />
-              <W label={`Output GST @ ${pct(c.gst_pct)}%`} v={w.gst}
-                 ccy={ccy} />
-              <W label="Total incl. GST" v={w.total} ccy={ccy} strong />
-              {/* Back charges: GST-inclusive client contra, after GST */}
-              {(d.deduction_lines || []).filter((dl) => !dl.before_gst).map((dl, i) => (
-                <W key={i} label={`Less back charge — ${dl.label}`}
-                   v={-(dl.present ?? dl.cumulative)} ccy={ccy} neg />
-              ))}
-              {Number(w.deductions_present) !== 0 &&
-                <W label="Net amount to pay" v={w.net_to_pay} ccy={ccy} big />}
-            </tbody>
-          </table>
-        </div>
-        <div style={{ flex: "1 1 240px" }}>
-          <div style={{ fontSize: 11, color: "var(--muted)",
-                        textTransform: "uppercase", letterSpacing: ".04em",
-                        marginBottom: 4 }}>By bill / section</div>
-          <table style={{ width: "100%", borderCollapse: "collapse",
-                          fontSize: 12 }}>
-            <thead><tr>
-              <th style={th}>Section</th>
-              <th style={{ ...th, textAlign: "right" }}>This claim</th>
-              <th style={{ ...th, textAlign: "right" }}>Cumulative</th>
-            </tr></thead>
-            <tbody>
-              {d.section_summary.map((s) => (
-                <tr key={s.section}>
-                  <td style={td}>{s.section}</td>
-                  <td style={{ ...td, textAlign: "right" }}>{fmt(s.current)}</td>
-                  <td style={{ ...td, textAlign: "right" }}>
-                    {fmt(s.cumulative)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
 
       {/* Documents (P5) */}
       {c.status !== "DRAFT" && (
@@ -867,12 +956,20 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
   );
 }
 
-function W({ label, v, ccy, strong, big, neg }) {
+function W({ label, v, ccy, strong, big, neg, from }) {
   return (
     <tr style={{ borderTop: (strong || big) ? "1px solid var(--line,#dce3ea)"
                  : "none" }}>
       <td style={{ padding: "3px 6px", fontWeight: (strong || big) ? 700 : 400,
-                   fontSize: big ? 14 : 13 }}>{label}</td>
+                   fontSize: big ? 14 : 13 }}>{label}
+        {from && (
+          <span title={`Raised on ${from} and not restated on this claim — `
+                       + "it stays deducted"}
+                style={{ marginLeft: 6, fontSize: 10.5, color: "#8a6d00",
+                         background: "#fff4e0", padding: "0 6px",
+                         borderRadius: 8, whiteSpace: "nowrap" }}>
+            from {from}</span>)}
+      </td>
       <td style={{ padding: "3px 6px", textAlign: "right",
                    fontWeight: (strong || big) ? 700 : 400,
                    fontSize: big ? 15 : 13,

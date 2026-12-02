@@ -128,7 +128,7 @@ def _notify(po, revision, actor):
 
 def _money_block(po):
     """Why an approved amendment cannot move the money — or None if it can."""
-    from .models import Payable, PaymentVoucherLine
+    from .models import Payable
     from .procurement import po_commitment
     pr, row, err = po_commitment(po)
     if err:                       # not a PR-backed order (an import PO)
@@ -140,10 +140,8 @@ def _money_block(po):
         return pr, row, (f"This order has already been settled "
                          f"({payable.status.lower()}) — a change now needs a "
                          f"credit note, not an amendment.")
-    from .vouchers import IN_FLIGHT
-    if PaymentVoucherLine.objects.filter(
-            source_payable=payable,
-            voucher__status__in=IN_FLIGHT).exists():
+    from .vouchers import _in_flight
+    if _in_flight(source_payable=payable).exists():
         return pr, row, ("Finance has this payable on a voucher — take it off "
                          "the voucher before amending the order.")
     return pr, row, None

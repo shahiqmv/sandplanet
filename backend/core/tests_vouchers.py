@@ -417,6 +417,63 @@ class VoucherVoidTests(VoucherBase):
         self.assertFalse(Document.objects.get(ref=pv).is_void)
 
 
+class VoidedBeforeApprovalTests(VoucherBase):
+    """A voucher voided before the signatory approved it keeps its status —
+    draft, submitted, checked — and only its void mark says it is dead. The
+    requisition went back on the awaiting list and was then refused a new
+    voucher as "already on a voucher" (accounts 2026-12-02)."""
+
+    def voided(self, sent=True):
+        """A requisition whose voucher was voided as a draft, or once sent
+        on for checking and signature."""
+        a = self.director_approved_pyr(amount=2250, payee="Ferry Co")
+        pv = self.create_voucher([a]).data["ref"]
+        if sent:
+            self.voucher_action(pv, "submit", self.finance)
+        self.assertEqual(Document.objects.get(ref=pv).status != "DRAFT", sent)
+        r = self.voucher_action(pv, "void", self.finance, reason="wrong date")
+        self.assertEqual(r.status_code, 200, r.data)
+        return a, pv
+
+    def test_the_requisition_can_be_vouchered_again(self):
+        from .vouchers import IN_FLIGHT
+        for sent in (False, True):
+            with self.subTest(sent=sent):
+                a, pv = self.voided(sent)
+                old = Document.objects.get(ref=pv)
+                self.assertTrue(old.is_void)
+                self.assertIn(old.status, IN_FLIGHT)    # status stays put
+                self.client.force_authenticate(self.finance)
+                awaiting = [x["ref"] for x in self.client.get(
+                    "/api/v1/finance/awaiting-voucher").data]
+                self.assertIn(a, awaiting)
+                r = self.create_voucher([a])
+                self.assertEqual(r.status_code, 201, r.data)
+                self.assertNotEqual(r.data["ref"], pv)
+
+    def test_a_live_voucher_still_holds_it(self):
+        a, _ = self.voided()
+        self.assertEqual(self.create_voucher([a]).status_code, 201)
+        r = self.create_voucher([a])
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("already on a voucher", r.data["detail"])
+
+    def test_a_payable_is_freed_the_same_way(self):
+        from .models import Payable
+        p = Payable.objects.create(site=self.site, vendor="Reef Supplies",
+                                   amount=Decimal("640"))
+        self.client.force_authenticate(self.finance)
+        r = self.client.post("/api/v1/payment-vouchers",
+                             {"payable_ids": [p.id]}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(self.voucher_action(
+            r.data["ref"], "void", self.finance,
+            reason="raised twice").status_code, 200)
+        again = self.client.post("/api/v1/payment-vouchers",
+                                 {"payable_ids": [p.id]}, format="json")
+        self.assertEqual(again.status_code, 201, again.data)
+
+
 class VoucherListPerfTests(VoucherBase):
     """Paginated/searchable list + trimmed dashboard + payables page endpoint
     (owner 2026-08-08)."""

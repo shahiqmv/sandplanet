@@ -913,11 +913,18 @@ def set_claim_deductions(claim, rows, actor):
     from .models import ClaimDeduction
     if claim.status != "DRAFT":
         return None, "Only a draft claim can be edited."
-    cleaned = []
+    cleaned, names = [], set()
     for i, r in enumerate(rows or []):
         label = (r.get("label") or "").strip()
         if not label:
             continue
+        # A back charge is followed from claim to claim by its name: two
+        # lines of one name on a claim cannot both be carried forward.
+        if label.lower() in names:
+            return None, (f"Two lines are both called \"{label}\". A back "
+                          "charge is followed from claim to claim by its "
+                          "name — put them on one line, or name them apart.")
+        names.add(label.lower())
         kind = ("WITHHELD" if str(r.get("kind") or "").upper() == "WITHHELD"
                 else "BACK_CHARGE")
         cleaned.append(ClaimDeduction(
@@ -1220,26 +1227,71 @@ def _cum_value(basis, cum_pct, cum_qty, contract_amount, rate, sign):
     return (cum_pct or ZERO) / Decimal("100") * contract_amount
 
 
-def _deductions_to_date(claim, before_gst=False, charges_only=False):
-    """Every back charge raised on this claim or any earlier one, on one
-    side of GST (the latest claim carrying a label decides which side).
+def _deduction_ledger(claim):
+    """Every back charge standing against this claim, by label, as its
+    latest claim states it: {key: {label, amount, before_gst, kind,
+    claim_id, ref, doc_ref, previous}}.
 
     Each claim restates the running deduction labels with their cumulative
     amounts, so the latest claim carrying a label holds its true figure —
     but a label dropped from a later claim must not be forgotten, which is
-    what made a claim's own net and the differenced cumulative disagree."""
-    seen = {}
+    what made a claim's own net and the differenced cumulative disagree.
+
+    `previous` is what the label stood at before this claim — on whichever
+    earlier claim last stated it, not only the one just before: a charge
+    left off one claim and restated on the next has still been taken once.
+    """
     chain, node = [], claim
     while node is not None:
         chain.append(node)
         node = node.previous
+    seen = {}
     for c in reversed(chain):                     # oldest first
+        own = c is claim
         for d in c.deductions.all():
-            seen[d.label.strip().lower()] = (
-                Decimal(str(d.cumulative_amount or 0)), d.before_gst, d.kind)
-    return sum((amt for amt, pre, kind in seen.values()
-                if pre == before_gst
-                and not (charges_only and kind == "WITHHELD")), ZERO)
+            key = d.label.strip().lower()
+            before = seen.get(key)
+            if before and before["claim_id"] == c.id:
+                prior = before["previous"]        # the label twice on a claim
+            else:
+                prior = before["amount"] if own and before else ZERO
+            seen[key] = {
+                "label": d.label,
+                "amount": Decimal(str(d.cumulative_amount or 0)),
+                "before_gst": d.before_gst, "kind": d.kind,
+                "claim_id": c.id, "ref": c.ref,
+                "doc_ref": c.ipc_ref if c.is_certified else c.ref,
+                "previous": prior,
+            }
+    return seen
+
+
+def _deductions_to_date(claim, before_gst=False, charges_only=False,
+                        ledger=None):
+    """Every back charge raised on this claim or any earlier one, on one
+    side of GST (the latest claim carrying a label decides which side)."""
+    if ledger is None:
+        ledger = _deduction_ledger(claim)
+    return sum((e["amount"] for e in ledger.values()
+                if e["before_gst"] == before_gst
+                and not (charges_only and e["kind"] == "WITHHELD")), ZERO)
+
+
+def _carried_deductions(claim, ledger):
+    """Back charges an earlier claim raised that this one does not restate.
+    They are still deducted in every cumulative figure, so the screen and
+    the certificate list them — MXR IPA-03 re-worded a running charge, the
+    old wording stayed deducted beside the new one, and nothing on the page
+    said so: the waterfall came out more than its own lines (owner
+    2026-12-02). A charge an earlier claim brought back to nothing is
+    finished and is not listed."""
+    return [{"label": e["label"], "cumulative": e["amount"],
+             "previous": e["amount"], "present": ZERO,
+             "before_gst": e["before_gst"], "kind": e["kind"],
+             "from_id": e["claim_id"], "from_ref": e["ref"],
+             "from_doc_ref": e["doc_ref"]}
+            for e in ledger.values()
+            if e["claim_id"] != claim.id and e["amount"] != 0]
 
 
 def _claim_net(claim, _cache=None):
@@ -1466,11 +1518,13 @@ def claim_valuation(claim, _cache=None):
     # the QS's rule is retention on the work certified after those deductions
     # (owner 2026-09-20, MXR). The QS may pin the exact cumulative held amount
     # with an override before the claim is certified (owner 2026-07-27).
-    pre_to_date = _deductions_to_date(claim, True)
+    ledger = _deduction_ledger(claim)
+    pre_to_date = _deductions_to_date(claim, True, ledger=ledger)
     # A sum the client withholds against a snag is not a reduction of the
     # work: retention stays on the full work value, or releasing the hold
     # would come back short (owner 2026-10-07).
-    charges_to_date = _deductions_to_date(claim, True, charges_only=True)
+    charges_to_date = _deductions_to_date(claim, True, charges_only=True,
+                                          ledger=ledger)
     if claim.retention_held_override is not None:
         retention_held = _q(claim.retention_held_override)
     else:
@@ -1483,13 +1537,8 @@ def claim_valuation(claim, _cache=None):
     # supply from the client to us; the client settles them by contra against our
     # payment. They are NOT part of our claim, so GST is charged on the full
     # certified work and the back charges come off AFTER GST as a contra (owner
-    # 2026-07-25). Cumulative to date; present = this claim's cumulative less the
-    # previous claim's line of the same label.
-    prev_ded = {}
-    if prev:
-        for d in prev.deductions.all():
-            prev_ded[d.label.strip().lower()] = Decimal(
-                str(d.cumulative_amount or 0))
+    # 2026-07-25). Cumulative to date; present = this claim's cumulative less
+    # what the same label last stood at on an earlier claim.
     # A back charge is either netted off the certified work BEFORE GST (it
     # reduces the taxable amount) or taken AFTER GST as a GST-inclusive
     # contra. Each line says which (owner 2026-09-19).
@@ -1498,7 +1547,7 @@ def claim_valuation(claim, _cache=None):
     pre_cum = pre_present = ZERO          # before GST (off the taxable amount)
     for d in claim.deductions.all():
         cum = Decimal(str(d.cumulative_amount or 0))
-        pv = prev_ded.get(d.label.strip().lower(), ZERO)
+        pv = ledger[d.label.strip().lower()]["previous"]
         deduction_lines.append({"id": d.id, "label": d.label, "previous": pv,
                                 "present": cum - pv, "cumulative": cum,
                                 "before_gst": d.before_gst, "kind": d.kind})
@@ -1534,7 +1583,8 @@ def claim_valuation(claim, _cache=None):
     # the cumulative and reappeared as money owed when the invoice took
     # cumulative-less-previous for its "this claim" column — overstating the
     # amount due by exactly that back charge (owner 2026-08-31).
-    net_to_pay_cumulative = total_cumulative - _deductions_to_date(claim)
+    net_to_pay_cumulative = total_cumulative - _deductions_to_date(
+        claim, ledger=ledger)
 
     secs = OrderedDict()
     for ln in lines:
@@ -1550,6 +1600,8 @@ def claim_valuation(claim, _cache=None):
         "lines": lines,
         "section_summary": list(secs.values()),
         "deduction_lines": deduction_lines,
+        # earlier claims' back charges this claim does not restate
+        "carried_deductions": _carried_deductions(claim, ledger),
         "waterfall": {
             "original": original, "revised": revised,
             "k1_work_done": k1, "k2_material_on_site": k2,
@@ -1792,6 +1844,30 @@ def _fmt_money(v, dp=2):
     return f"({-v:,.{dp}f})" if v < 0 else f"{v:,.{dp}f}"
 
 
+def _summary_carried(add, carried, certified, one="back charge",
+                     many="back charges"):
+    """The summary rows for back charges earlier claims raised and this one
+    does not restate. They are in every cumulative figure below them, so
+    without a row the Cumulative and Previous columns do not add up. One is
+    named, with the claim it is from; several go on one row, or a project
+    that back-charges by the month would grow its certificate a row a
+    claim."""
+    if not carried:
+        return
+    ref = "from_doc_ref" if certified else "from_ref"
+    refs = list(dict.fromkeys(d[ref] for d in carried))
+    if len(carried) == 1:
+        d = carried[0]
+        label = f"Less: {one} — {d['label']} ({d[ref]})"
+    else:
+        span = (refs[0] if len(refs) == 1 else
+                f"{refs[0]} and {refs[1]}" if len(refs) == 2 else
+                f"{refs[0]} to {refs[-1]}")
+        label = f"Less: {many} on earlier claims ({span})"
+    total = sum((d["cumulative"] for d in carried), ZERO)
+    add(label, ZERO, total, total, sign=-1)
+
+
 def claim_payment_summary(claim, dp=2, for_ipc=False):
     """The 4-column Payment Summary (Contract / Cumulative / Previous / Present)
     the client's IPC uses — present = this claim's cumulative less the previous
@@ -1808,6 +1884,8 @@ def claim_payment_summary(claim, dp=2, for_ipc=False):
     revised = Decimal(str(w["revised"]))
     contract_gst = revised * claim.gst_pct / Decimal("100")
     rows = []
+    certified = claim.is_certified
+    earlier = _summary_carried
 
     def add(label, contract, cum, prev, style="", sign=1):
         cum, prev = Decimal(str(cum)) * sign, Decimal(str(prev)) * sign
@@ -1829,12 +1907,17 @@ def claim_payment_summary(claim, dp=2, for_ipc=False):
         if d["before_gst"] and d.get("kind") != "WITHHELD":
             add(f"Less: back charge — {d['label']}", ZERO, d["cumulative"],
                 d["previous"], sign=-1)
+    carried = val["carried_deductions"]
+    earlier(add, [d for d in carried if d["before_gst"]
+                  and d["kind"] != "WITHHELD"], certified)
     # ...then what the client is holding against a snag, released on a
     # later claim by lowering its running total (owner 2026-10-07)
     for d in val["deduction_lines"]:
         if d.get("kind") == "WITHHELD":
             add(f"Less: amount withheld — {d['label']}", ZERO,
                 d["cumulative"], d["previous"], sign=-1)
+    earlier(add, [d for d in carried if d["kind"] == "WITHHELD"], certified,
+            one="amount withheld", many="amounts withheld")
     add("Retention", ZERO, w["retention_held"], P("retention_held"), sign=-1)
     if w["retention_released"]:
         add("Retention released", ZERO, w["retention_released"],
@@ -1857,6 +1940,7 @@ def claim_payment_summary(claim, dp=2, for_ipc=False):
             continue
         add(f"Less: back charge — {d['label']}", ZERO, d["cumulative"],
             d["previous"], sign=-1)
+    earlier(add, [d for d in carried if not d["before_gst"]], certified)
     add("Net amount to pay", revised + contract_gst, w["net_to_pay_cumulative"],
         P("net_to_pay_cumulative"), style="net")
     return rows

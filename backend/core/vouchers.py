@@ -82,6 +82,16 @@ def _live(**kw):
         voucher__is_void=False, **kw).exclude(status="QUERIED")
 
 
+def _in_flight(**kw):
+    """Lines on a voucher still being processed. Voiding leaves a voucher's
+    status where it stood, so the status alone does not say it is live: a
+    requisition whose voucher was voided before approval went back on the
+    awaiting list and was then refused a new voucher as "already on a
+    voucher" (accounts 2026-12-02, PYR-BVR-074)."""
+    return PaymentVoucherLine.objects.filter(
+        voucher__is_void=False, voucher__status__in=IN_FLIGHT, **kw)
+
+
 def _sum(qs):
     from django.db.models import Sum
     return qs.aggregate(t=Sum("amount"))["t"] or ZERO
@@ -284,9 +294,7 @@ def close_balance(actor, reason, doc=None, payable=None, milestone=None):
     kw = ({"source_document": doc} if doc is not None
           else {"source_payable": payable} if payable is not None
           else {"source_milestone": milestone})
-    if PaymentVoucherLine.objects.filter(
-            voucher__is_void=False,
-            voucher__status__in=IN_FLIGHT, **kw).exists():
+    if _in_flight(**kw).exists():
         return "It is on a voucher still being processed — finish that first."
     if _live(status="APPROVED", paid_amount__isnull=True, **kw).exists():
         return "An approved part is still to be paid — pay or void it first."
@@ -765,9 +773,8 @@ def create_voucher(source_refs, actor, milestone_ids=None, payable_ids=None,
         # voucher, owner 2026-11-19), so a PR with another supplier already
         # on a voucher is still open for the rest; pr_open_rows below is what
         # stops a supplier being put on two.
-        if doc.doc_type != "PR" and PaymentVoucherLine.objects.filter(
-                source_document=doc,
-                voucher__status__in=IN_FLIGHT).exists():
+        if doc.doc_type != "PR" and _in_flight(
+                source_document=doc).exists():
             return None, f"{doc.ref} is already on a voucher."
         if doc.doc_type == "PR":
             open_rows = {r.id: r for r in pr_open_rows(doc)}
@@ -797,9 +804,7 @@ def create_voucher(source_refs, actor, milestone_ids=None, payable_ids=None,
         if not due or m.order.document.status != "AUTHORISED":
             return None, (f"{m.order.document.ref} · {m.label} is not a due "
                           "overseas payment awaiting authorisation.")
-        if PaymentVoucherLine.objects.filter(
-                source_milestone=m,
-                voucher__status__in=IN_FLIGHT).exists():
+        if _in_flight(source_milestone=m).exists():
             return None, f"{m.order.document.ref} · {m.label} is already on a " \
                          "voucher."
         label = f"{m.order.document.ref} · {m.label}"
@@ -822,9 +827,7 @@ def create_voucher(source_refs, actor, milestone_ids=None, payable_ids=None,
     for p in payables:
         if p.status != "OUTSTANDING":
             return None, f"The payable to {p.vendor} is no longer outstanding."
-        if PaymentVoucherLine.objects.filter(
-                source_payable=p,
-                voucher__status__in=IN_FLIGHT).exists():
+        if _in_flight(source_payable=p).exists():
             return None, f"The payable to {p.vendor} is already on a voucher."
         amount, err = _part(amounts, f"P:{p.id}", balance(payable=p)["balance"],
                             paid_whole(payable=p), f"The payable to {p.vendor}")

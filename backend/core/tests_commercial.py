@@ -957,6 +957,47 @@ class ProgressClaimTests(TestCase):
         self.assertEqual(round(float(w2["net_due"]), 2), 1500.0)
         self.assertEqual(float(w2["withheld_cumulative"]), 0.0)
 
+    def test_an_earlier_charge_dropped_from_the_list_is_reported(self):
+        """The screen is told what earlier claims deducted that this one's
+        list leaves out; putting the earlier name back clears it."""
+        c1 = self._create()
+        self._value_pct(c1["id"], {"A": "50", "B": "50"})
+        self.client.post(
+            f"/api/v1/claims/{c1['id']}/deductions",
+            {"rows": [{"label": "Hoist hire", "cumulative_amount": "140",
+                       "before_gst": True}]}, format="json")
+        self._status(c1["id"], "SUBMITTED")
+        self._status(c1["id"], "CERTIFIED")
+        c2 = self._create()
+        self.assertEqual(self._detail(c2["id"])["carried_deductions"], [])
+        self._value_pct(c2["id"], {"A": "60", "B": "60"})
+        r = self.client.post(
+            f"/api/v1/claims/{c2['id']}/deductions",
+            {"rows": [{"label": "Plant and machinery",
+                       "cumulative_amount": "160", "before_gst": True}]},
+            format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        got = r.data["carried_deductions"]
+        self.assertEqual(
+            [(d["label"], float(d["cumulative"]), d["from_ref"])
+             for d in got], [("Hoist hire", 140.0, c1["ref"])])
+        r = self.client.post(
+            f"/api/v1/claims/{c2['id']}/deductions",
+            {"rows": [{"label": "hoist hire ", "cumulative_amount": "160",
+                       "before_gst": True}]}, format="json")
+        self.assertEqual(r.data["carried_deductions"], [])
+        self.assertEqual(float(r.data["deduction_lines"][0]["present"]), 20.0)
+
+    def test_one_name_cannot_be_two_lines_of_a_claim(self):
+        c = self._create()
+        r = self.client.post(
+            f"/api/v1/claims/{c['id']}/deductions",
+            {"rows": [{"label": "Food", "cumulative_amount": "100"},
+                      {"label": " food", "cumulative_amount": "40"}]},
+            format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("both called", r.data["detail"])
+
     def test_a_back_charge_can_be_taken_before_gst(self):
         """Some back charges are netted off the certified work itself, so
         GST is charged on the reduced amount; the rest stay a GST-inclusive
@@ -1806,6 +1847,171 @@ class BackChargeCumulativeTests(TestCase):
         self.assertEqual(
             _q2(w4["total_cumulative"] - w4["net_to_pay_cumulative"]),
             Decimal("15000.00"))
+
+
+class CarriedBackChargeTests(BackChargeCumulativeTests):
+    """An earlier back charge a later claim does not restate is still
+    deducted — and has to be on the page. A running machinery charge was
+    re-worded on the next claim; the old wording stayed deducted beside the
+    new one and nothing listed it, so the waterfall came to more than its
+    own lines (owner 2026-12-02)."""
+
+    def _claim(self, seq, previous=None, deductions=(), status="CERTIFIED"):
+        c = self.ProgressClaim.objects.create(
+            project=self.project, seq=seq, ref=f"IPA-{seq:02d}",
+            claim_type="INTERIM", basis="PERCENT", gst_pct=Decimal("8"),
+            previous=previous, status=status)
+        for i, row in enumerate(deductions):
+            label, amt, *flags = row
+            self.ClaimDeduction.objects.create(
+                claim=c, label=label, cumulative_amount=Decimal(str(amt)),
+                before_gst="before" in flags or "withheld" in flags,
+                kind="WITHHELD" if "withheld" in flags else "BACK_CHARGE",
+                sort_order=i)
+        return c
+
+    @staticmethod
+    def _n(text):
+        """A summary figure back as a number: "-" is nil, (1.00) is less."""
+        if text == "-":
+            return Decimal("0")
+        v = Decimal(text.strip("()").replace(",", ""))
+        return -v if text.startswith("(") else v
+
+    def _adds_up(self, rows):
+        """Each of the summary's three columns comes to its own totals."""
+        for col in ("cumulative", "previous", "present"):
+            run = Decimal("0")
+            for r in rows:
+                if r["label"].startswith("GST @"):
+                    run = Decimal("0")       # GST is on the total above it
+                    gst = self._n(r[col])
+                    continue
+                if r["style"] == "total" and r["label"] == "Total amount":
+                    self.assertEqual(self._n(r[col]), run, (col, r["label"]))
+                    total = run
+                elif r["style"] == "total":
+                    self.assertEqual(self._n(r[col]), total + gst, col)
+                    run = total + gst
+                elif r["style"] == "net":
+                    self.assertEqual(self._n(r[col]), run, (col, r["label"]))
+                else:
+                    run += self._n(r[col])
+
+    def test_a_reworded_charge_leaves_the_old_one_listed(self):
+        from .commercial import claim_payment_summary, claim_valuation
+
+        c2 = self._claim(2, deductions=[("Hoist hire", "1400", "before")])
+        c3 = self._claim(3, previous=c2, status="SUBMITTED", deductions=[
+            ("Plant and machinery", "1600", "before")])
+        val = claim_valuation(c3)
+        self.assertEqual(
+            [(d["label"], d["cumulative"], d["present"], d["before_gst"],
+              d["from_ref"]) for d in val["carried_deductions"]],
+            [("Hoist hire", Decimal("1400"), Decimal("0"), True, "IPA-02")])
+        # the new wording is a charge of its own: nothing was taken before
+        self.assertEqual(val["deduction_lines"][0]["previous"], Decimal("0"))
+        # ...and what is listed is what is deducted
+        w = val["waterfall"]
+        listed = sum(d["cumulative"] for d in
+                     val["deduction_lines"] + val["carried_deductions"])
+        self.assertEqual(listed, Decimal("3000"))
+        self.assertEqual(
+            w["net_cumulative"],
+            w["k_gross"] + w["advance_received"] - w["advance_recovered"]
+            - listed + w["net_retention"])
+        rows = claim_payment_summary(c3, dp=3, for_ipc=True)
+        row = next(r for r in rows if "Hoist hire" in r["label"])
+        self.assertEqual(
+            (row["label"], row["cumulative"], row["previous"], row["present"]),
+            ("Less: back charge — Hoist hire (IPA-02)", "(1,400.000)",
+             "(1,400.000)", "-"))
+        labels = [r["label"] for r in rows]
+        self.assertEqual(labels.index(row["label"]), labels.index(
+            "Less: back charge — Plant and machinery") + 1)
+        self._adds_up(rows)
+
+    def test_restating_the_earlier_name_takes_it_off_the_list(self):
+        from .commercial import claim_valuation
+
+        c2 = self._claim(2, deductions=[("Hoist hire", "1400", "before")])
+        c3 = self._claim(3, previous=c2, deductions=[
+            ("Hoist hire", "1600", "before")])
+        val = claim_valuation(c3)
+        self.assertEqual(val["carried_deductions"], [])
+        self.assertEqual(val["deduction_lines"][0]["present"], Decimal("200"))
+
+    def test_monthly_charges_go_on_one_row_and_the_columns_add_up(self):
+        """A project back-charged by the month names a new line on every
+        claim; the earlier months are one row, not a row a claim."""
+        from .commercial import claim_payment_summary, claim_valuation
+
+        c3 = self._claim(3, deductions=[("Materials — June", "1200")])
+        c4 = self._claim(4, previous=c3,
+                         deductions=[("Materials — July", "900")])
+        c5 = self._claim(5, previous=c4,
+                         deductions=[("Materials — August", "700")])
+        c6 = self._claim(6, previous=c5, status="DRAFT",
+                         deductions=[("Materials — September", "400")])
+        self.assertEqual([d["from_ref"] for d in
+                          claim_valuation(c6)["carried_deductions"]],
+                         ["IPA-03", "IPA-04", "IPA-05"])
+        # a certificate names the certificates; an application, the claims
+        rows = claim_payment_summary(c5, dp=2)
+        row = next(r for r in rows if "earlier claims" in r["label"])
+        self.assertEqual(
+            (row["label"], row["cumulative"], row["previous"], row["present"]),
+            ("Less: back charges on earlier claims (IPC-03 and IPC-04)",
+             "(2,100.00)", "(2,100.00)", "-"))
+        rows = claim_payment_summary(c6, dp=2)
+        self.assertIn("Less: back charges on earlier claims (IPA-03 to "
+                      "IPA-05)", [r["label"] for r in rows])
+        self._adds_up(rows)
+        # this claim still takes only its own month
+        self.assertEqual(claim_valuation(c6)["waterfall"]["deductions_present"],
+                         Decimal("400"))
+
+    def test_a_charge_left_off_one_claim_and_restated_is_taken_once(self):
+        from .commercial import _q2, claim_valuation
+
+        c1 = self._claim(1, deductions=[("Diesel", "100")])
+        c2 = self._claim(2, previous=c1)
+        c3 = self._claim(3, previous=c2, deductions=[("Diesel", "150")])
+        self.assertEqual(claim_valuation(c2)["carried_deductions"][0]
+                         ["label"], "Diesel")
+        v3 = claim_valuation(c3)
+        line = v3["deduction_lines"][0]
+        self.assertEqual((line["previous"], line["present"]),
+                         (Decimal("100"), Decimal("50")))
+        self.assertEqual(v3["waterfall"]["deductions_present"], Decimal("50"))
+        self.assertEqual(
+            _q2(v3["waterfall"]["net_to_pay_cumulative"]
+                - claim_valuation(c2)["waterfall"]["net_to_pay_cumulative"]),
+            _q2(v3["waterfall"]["net_to_pay"]))
+
+    def test_a_charge_brought_back_to_nothing_is_finished(self):
+        from .commercial import claim_valuation
+
+        c1 = self._claim(1, deductions=[("Snag hold", "500", "withheld")])
+        c2 = self._claim(2, previous=c1,
+                         deductions=[("Snag hold", "0", "withheld")])
+        c3 = self._claim(3, previous=c2)
+        self.assertEqual(claim_valuation(c3)["carried_deductions"], [])
+
+    def test_a_sum_withheld_and_then_left_off_is_still_held(self):
+        """Taking the line off does not release it: lowering its total does."""
+        from .commercial import claim_payment_summary, claim_valuation
+
+        c1 = self._claim(1, deductions=[("Snag hold", "500", "withheld")])
+        c2 = self._claim(2, previous=c1)
+        val = claim_valuation(c2)
+        self.assertEqual([(d["label"], d["kind"])
+                          for d in val["carried_deductions"]],
+                         [("Snag hold", "WITHHELD")])
+        rows = claim_payment_summary(c2, dp=2)
+        self.assertIn("Less: amount withheld — Snag hold (IPC-01)",
+                      [r["label"] for r in rows])
+        self._adds_up(rows)
 
 
 class ClaimBasisHygieneTests(ProgressClaimTests):
