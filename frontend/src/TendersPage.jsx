@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Discussion from "./Discussion.jsx";
 import { api, apiDownload, apiUpload } from "./api.js";
 import { PriceLookupButton } from "./PriceLookup.jsx";
@@ -51,6 +51,37 @@ function dueNote(r) {
   return null;
 }
 
+// Sorting the register. The first click on a column sorts it the way that
+// column is usually read: a reference or a site from A, the soonest due
+// date first, the newest opened first. A second click turns it round.
+const SORT_KEY = "planet:tenders-sort";
+const SORT_FIRST = { ref: "asc", site: "asc", due: "asc", opened: "desc" };
+function readSort() {
+  try {
+    const [key, dir] = (localStorage.getItem(SORT_KEY) || "").split(":");
+    if (SORT_FIRST[key] && ["asc", "desc"].includes(dir)) return { key, dir };
+  } catch { /* private window */ }
+  return { key: "opened", dir: "desc" };
+}
+
+function SortHead({ k, sort, onSort, title, children }) {
+  const on = sort.key === k;
+  return (
+    <th style={{ ...th, cursor: "pointer", userSelect: "none",
+                 whiteSpace: "nowrap" }}
+        aria-sort={on ? (sort.dir === "asc" ? "ascending" : "descending")
+                      : "none"}
+        title={title || "Click to sort; click again to reverse"}
+        onClick={() => onSort(k)}>
+      {children}
+      <span aria-hidden="true"
+            style={{ marginLeft: 4, fontSize: 10,
+                     color: on ? "var(--navy)" : "var(--faint)" }}>
+        {on ? (sort.dir === "asc" ? "▲" : "▼") : "↕"}</span>
+    </th>
+  );
+}
+
 export default function TendersPage({ me, sites, initialOpenId, onOpened }) {
   const [rows, setRows] = useState(null);
   // tender id being viewed — one asked for from the Commercial home opens
@@ -62,6 +93,15 @@ export default function TendersPage({ me, sites, initialOpenId, onOpened }) {
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [error, setError] = useState(null);
   const can = MANAGE.includes(me.role);
+  // how the register is sorted; kept for the next visit
+  const [sort, setSort] = useState(readSort);
+  const pickSort = (key) => {
+    const next = sort.key !== key ? { key, dir: SORT_FIRST[key] }
+      : { key, dir: sort.dir === "asc" ? "desc" : "asc" };
+    setSort(next);
+    try { localStorage.setItem(SORT_KEY, `${next.key}:${next.dir}`); }
+    catch { /* private window */ }
+  };
 
   const load = () => { api(`/tenders${onlyOpen ? "?open=1" : ""}`)
     .then(setRows).catch((e) => setError(e.message)); };
@@ -72,6 +112,25 @@ export default function TendersPage({ me, sites, initialOpenId, onOpened }) {
   useEffect(load, [onlyOpen]);
 
   const live = (rows || []).filter((r) => OPEN.includes(r.status));
+  // The register in the order asked for (QS team 2026-12-02: a long list
+  // is hard to look through). A tender with no due date goes last whichever
+  // way the dates run — an empty date is not the earliest one.
+  const sorted = useMemo(() => {
+    const list = (rows || []).map((r, i) => [r, i]);
+    const dir = sort.dir === "asc" ? 1 : -1;
+    const text = (a, b) => String(a || "").localeCompare(String(b || ""),
+      undefined, { numeric: true, sensitivity: "base" });
+    const by = {
+      ref: (a, b) => text(a.ref, b.ref) * dir,
+      site: (a, b) => (text(a.site_code, b.site_code) * dir)
+        || text(a.ref, b.ref),
+      opened: (a, b) => text(a.opened_on, b.opened_on) * dir,
+      due: (a, b) => (!a.due_date - !b.due_date)
+        || text(a.due_date, b.due_date) * dir,
+    }[sort.key];
+    if (by) list.sort((x, y) => by(x[0], y[0]) || x[1] - y[1]);
+    return list.map((x) => x[0]);
+  }, [rows, sort]);
   const outstanding = live.reduce((n, r) =>
     n + (r.status === "ISSUED" ? 1 : 0), 0);
   const overdue = live.filter((r) => r.due_in_days != null
@@ -129,18 +188,19 @@ export default function TendersPage({ me, sites, initialOpenId, onOpened }) {
         <table style={{ width: "100%", borderCollapse: "collapse",
                         fontSize: 13 }}>
           <thead><tr>
-            <th style={th}>Reference</th>
+            <SortHead k="ref" sort={sort} onSort={pickSort}>Reference</SortHead>
             <th style={th}>Works / client</th>
-            <th style={th}>Site</th>
-            <th style={th} title="When the tender was opened in Planet, and
-                                  how long it has been running">Opened</th>
-            <th style={th}>Due</th>
+            <SortHead k="site" sort={sort} onSort={pickSort}>Site</SortHead>
+            <SortHead k="opened" sort={sort} onSort={pickSort}
+                      title="When the tender was opened in Planet, and how long it has been running">
+              Opened</SortHead>
+            <SortHead k="due" sort={sort} onSort={pickSort}>Due</SortHead>
             <th style={{ ...th, textAlign: "right" }}>Submitted</th>
             <th style={{ ...th, textAlign: "right" }}>Awarded</th>
             <th style={th}>State</th>
           </tr></thead>
           <tbody>
-            {(rows || []).map((r) => (
+            {sorted.map((r) => (
               <tr key={r.id} onClick={() => setOpen(r.id)}
                   style={{ cursor: "pointer" }}>
                 <td style={{ ...td, fontFamily: "var(--font-mono)",
