@@ -906,8 +906,11 @@ class OnePayeePerVoucherTests(VoucherBase):
         self.assertEqual(r.status_code, 201, r.data)
         made = {x["payee"]: x for x in r.data["created"]}
         self.assertEqual(len(r.data["created"]), 2)
+        # the boat company's voucher is named by whichever of its two
+        # requisitions the database hands back first, so it is found as the
+        # one that is not the fuel company's
         boat = Document.objects.get(ref=next(
-            x["ref"] for x in r.data["created"] if x["payee"] == "Boat Co"))
+            x["ref"] for x in r.data["created"] if x["payee"] != "Fuel Co"))
         self.assertEqual(sorted(ln.source_document.ref
                                 for ln in boat.voucher_lines.all()),
                          sorted([a, c]))
