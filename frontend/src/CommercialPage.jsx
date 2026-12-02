@@ -322,12 +322,26 @@ function ClaimsRegister({ data, switcher, busy, status, setStatus, projectId,
     : s === "open" ? OPEN.includes(c.status) : c.status === s).length;
   const projects = useMemo(() => data.projects.filter((p) => p.claims > 0),
                            [data]);
-  // the newest work first: open claims lead, then by the day they run to
-  const sorted = useMemo(() => [...rows].sort((a, b) =>
-    (OPEN.includes(b.status) - OPEN.includes(a.status))
-    || String(b.work_done_upto || b.certified_at || "")
-      .localeCompare(String(a.work_done_upto || a.certified_at || ""))
-    || b.id - a.id), [rows]);
+  // Site by site, as the home page is (owner 2026-12-02). Within a site a
+  // project's claims stand together, its latest first.
+  const siteName = useMemo(() => Object.fromEntries(
+    data.projects.map((p) => [p.site_code, p.site_name])), [data]);
+  const sorted = [...rows].sort((a, b) =>
+    a.site_code.localeCompare(b.site_code)
+    || a.project_code.localeCompare(b.project_code)
+    || a.project_id - b.project_id
+    // the main series, then each variation claimed on its own
+    || String(a.variation_ref || "").localeCompare(String(b.variation_ref || ""))
+    || b.id - a.id);
+  const sites = [];
+  sorted.forEach((c) => {
+    let g = sites[sites.length - 1];
+    if (!g || g.code !== c.site_code) {
+      sites.push(g = { code: c.site_code, rows: [], totals: {} });
+    }
+    g.rows.push(c);
+    g.totals[c.currency] = (g.totals[c.currency] || 0) + Number(c.total || 0);
+  });
   const totals = {};
   rows.forEach((c) => { totals[c.currency] = (totals[c.currency] || 0)
     + Number(c.total || 0); });
@@ -376,15 +390,34 @@ function ClaimsRegister({ data, switcher, busy, status, setStatus, projectId,
               <th style={th}>Invoice</th>
             </tr></thead>
             <tbody>
-              {sorted.map((c) => (
+              {sites.map((g) => (
+                <Fragment key={g.code}>
+                <tr>
+                  <td colSpan={8}
+                      style={{ ...td, background: "var(--sky-soft,#eef4f9)",
+                               fontWeight: 700, fontSize: 12.5,
+                               color: "var(--navy)",
+                               borderTop: "2px solid var(--sp-border,#d8e1e8)" }}>
+                    {g.code}
+                    {siteName[g.code] && (
+                      <span style={{ fontWeight: 500 }}>
+                        {" "}— {siteName[g.code]}</span>)}
+                    <span style={{ fontWeight: 400, color: "var(--muted)",
+                                   marginLeft: 10, fontSize: 12 }}>
+                      {g.rows.length} claim{g.rows.length === 1 ? "" : "s"}
+                      {" · "}{Object.entries(g.totals).map(([ccy, v]) =>
+                        `${ccy} ${money(v)}`).join(" + ")}</span>
+                  </td>
+                </tr>
+                {g.rows.map((c, i) => (
                 <tr key={c.id} style={{ cursor: "pointer" }}
                     title="Open this claim"
                     onClick={() => onOpenProject(c.project_id, "claims", c.id)}>
                   <td style={{ ...td, maxWidth: 260 }}>
-                    <span style={{ fontWeight: 600, color: "var(--navy)" }}>
-                      {c.project_code}</span>
-                    <span style={{ color: "var(--muted)", fontSize: 12 }}>
-                      {" "}· {c.site_code}</span>
+                    {/* named once; its other claims follow beneath */}
+                    {g.rows[i - 1]?.project_id !== c.project_id && (
+                      <span style={{ fontWeight: 600, color: "var(--navy)" }}>
+                        {c.project_code}</span>)}
                   </td>
                   <td style={{ ...td, whiteSpace: "nowrap" }}>
                     <span style={{ fontWeight: 600 }}>{c.ref}</span>
@@ -415,6 +448,7 @@ function ClaimsRegister({ data, switcher, busy, status, setStatus, projectId,
                   <td style={{ ...td, whiteSpace: "nowrap", fontSize: 12.5 }}>
                     {c.invoice_no || "—"}</td>
                 </tr>))}
+                </Fragment>))}
               {sorted.length === 0 && (
                 <tr><td colSpan={8} style={{ ...td, color: "var(--muted)" }}>
                   No claims {status === "open" ? "open"
@@ -427,8 +461,8 @@ function ClaimsRegister({ data, switcher, busy, status, setStatus, projectId,
           <p style={{ fontSize: 12, color: "var(--muted)", margin: "8px 0 0" }}>
             {sorted.length} claim{sorted.length === 1 ? "" : "s"} ·{" "}
             {Object.entries(totals).map(([ccy, v]) =>
-              `${ccy} ${money(v)}`).join(" + ")} incl. GST. Open claims
-            first, then the latest.
+              `${ccy} ${money(v)}`).join(" + ")} incl. GST. By site and
+            project, each project's latest claim first.
           </p>)}
       </section>
     </>
