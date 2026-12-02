@@ -73,8 +73,11 @@ const FEATURES = [["trading", "Trading app (/t/)"], ["rental", "Rental module"],
 // the colours that mean something (red, amber, green), the Finance and
 // Trading apps and a sister company's instance are not touched — the last
 // is not offered this section at all (the server answers 404).
-function ThemeCard({ t, on, onPick }) {
-  const c = t.colours;
+// A standard theme shows its own band and its own buttons; a season shows
+// its band over the buttons of the standard theme picked beside it.
+function ThemeCard({ t, on, onPick, under }) {
+  const band = t.colours;
+  const c = under || t.colours;
   return (
     <button type="button" onClick={onPick} aria-pressed={on}
             title={t.note}
@@ -83,7 +86,14 @@ function ThemeCard({ t, on, onPick }) {
                      borderRadius: 8, background: "#fff", cursor: "pointer",
                      overflow: "hidden", width: 168, textAlign: "left",
                      fontFamily: "inherit" }}>
-      <div style={{ background: c.primary, borderBottom: `3px solid ${c.accent}`,
+      {/* a season's band is drawn in index.css (.theme-band[data-band]),
+          the same rule the real band uses; the inline gradient is what a
+          standard theme, or a season with no drawing, falls back to */}
+      <div className="theme-band" data-band={t.key}
+           style={{ backgroundImage: t.kind === "season" ? undefined
+                      : `linear-gradient(180deg, ${band.primary}, ${band.primary_deep})`,
+                    backgroundColor: band.primary,
+                    borderBottom: `3px solid ${band.accent}`,
                     color: "#fff", fontSize: 11, fontWeight: 700,
                     letterSpacing: ".1em", padding: "7px 9px" }}>
         SAND PLANET</div>
@@ -109,7 +119,8 @@ function AppearanceSection() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
   const take = (r) => { setD(r); setDraft({ standard: r.standard,
-    season: r.season || "", from: r.from || "", to: r.to || "" }); };
+    seasons: (r.seasons || []).map((x) => ({ theme: x.theme,
+      from: x.from || "", to: x.to || "" })) }); };
   useEffect(() => { api("/appearance").then(take).catch(() => {}); }, []);
   if (!d || !draft) return null;      // not offered on this instance
   const day = (v) => v ? new Date(`${v}T00:00:00`).toLocaleDateString("en-GB",
@@ -125,14 +136,20 @@ function AppearanceSection() {
   }
   const standard = d.themes.filter((t) => t.kind === "standard");
   const season = d.themes.filter((t) => t.kind === "season");
+  const under = standard.find((x) => x.key === draft.standard)?.colours;
+  const setRow = (i, patch) => setDraft({ ...draft, seasons:
+    draft.seasons.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
+  const today = new Date().toISOString().slice(0, 10);
   const a = d.active;
   return (
     <div style={{ ...card, marginTop: 16 }}>
       <h3 style={{ marginTop: 0 }}>Appearance</h3>
       <p style={{ fontSize: 13, color: "var(--muted)", marginTop: 0 }}>
-        The colour of the app&apos;s band, accent and highlights. It does not
-        change any document, the Finance or Trading apps, or the red, amber
-        and green that mean something. In force now: <b>{a.label}</b>
+        The standard theme colours the whole app: band, buttons, headings
+        and highlights. A seasonal theme dresses the top band only, over
+        the standard one. Neither changes any document, the Finance or
+        Trading apps, or the red, amber and green that mean something. In
+        force now: <b>{a.label}</b>
         {a.until ? ` — until ${day(a.until)}, then back to the standard `
           + "theme" : ""}.
       </p>
@@ -147,37 +164,63 @@ function AppearanceSection() {
                      onPick={() => setDraft({ ...draft, standard: t.key })} />))}
       </div>
       <div style={{ fontSize: 13, fontWeight: 600, margin: "14px 0 6px" }}>
-        Seasonal theme
+        Seasons
         <span style={{ fontWeight: 400, color: "var(--muted)" }}>
-          {" "}— on between two dates, then off by itself</span>
+          {" "}— the top band only. Click one to give it dates; it goes on
+          by itself on its first day and comes off after its last.</span>
       </div>
-      <div style={{ display: "flex", gap: 10, flexWrap: "wrap",
-                    alignItems: "stretch" }}>
-        <button type="button" aria-pressed={!draft.season}
-                onClick={() => setDraft({ ...draft, season: "" })}
-                style={{ width: 168, borderRadius: 8, background: "#fff",
-                         cursor: "pointer", fontFamily: "inherit",
-                         fontSize: 13, color: "var(--muted)",
-                         border: !draft.season ? "2px solid var(--navy)"
-                                               : "1px solid var(--line)" }}>
-          {!draft.season ? "● " : ""}None</button>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         {season.map((t) => (
-          <ThemeCard key={t.key} t={t} on={draft.season === t.key}
-                     onPick={() => setDraft({ ...draft, season: t.key })} />))}
+          <ThemeCard key={t.key} t={t} on={false} under={under}
+                     onPick={() => setDraft({ ...draft, seasons:
+                       [...draft.seasons, { theme: t.key, from: "", to: "" }] })} />))}
       </div>
-      {draft.season && (
-        <div style={{ display: "flex", gap: 14, flexWrap: "wrap",
-                      alignItems: "center", marginTop: 10, fontSize: 13 }}>
-          <label>First day{" "}
-            <input type="date" value={draft.from} style={{ ...inputStyle,
-                     width: 160 }}
-                   onChange={(e) => setDraft({ ...draft, from: e.target.value })} />
-          </label>
-          <label>Last day{" "}
-            <input type="date" value={draft.to} min={draft.from || undefined}
-                   style={{ ...inputStyle, width: 160 }}
-                   onChange={(e) => setDraft({ ...draft, to: e.target.value })} />
-          </label>
+      {draft.seasons.length > 0 && (
+        <div style={{ marginTop: 10 }}>
+          {draft.seasons.map((row, i) => {
+            const t = season.find((x) => x.key === row.theme);
+            const state = !row.from || !row.to ? ""
+              : row.to < today ? "over"
+              : row.from <= today ? "on now" : "to come";
+            return (
+              <div key={i} style={{ display: "flex", gap: 10, flexWrap: "wrap",
+                                    alignItems: "center", fontSize: 13,
+                                    padding: "6px 0",
+                                    borderTop: "1px solid var(--row-line)" }}>
+                <span className="theme-band" data-band={row.theme}
+                      style={{ width: 54, height: 20, borderRadius: 4,
+                               backgroundColor: t?.colours.primary,
+                               borderBottom: `3px solid ${t?.colours.accent}`,
+                               flex: "none" }} />
+                <select value={row.theme} aria-label="Season"
+                        onChange={(e) => setRow(i, { theme: e.target.value })}
+                        style={{ ...inputStyle, width: 230 }}>
+                  {season.map((x) => (
+                    <option key={x.key} value={x.key}>{x.label}</option>))}
+                </select>
+                <label>from{" "}
+                  <input type="date" value={row.from} aria-label="First day"
+                         style={{ ...inputStyle, width: 150 }}
+                         onChange={(e) => setRow(i, { from: e.target.value })} />
+                </label>
+                <label>to{" "}
+                  <input type="date" value={row.to} aria-label="Last day"
+                         min={row.from || undefined}
+                         style={{ ...inputStyle, width: 150 }}
+                         onChange={(e) => setRow(i, { to: e.target.value })} />
+                </label>
+                {state && (
+                  <span style={{ fontSize: 12, color: state === "on now"
+                                   ? "var(--green-fg)" : "var(--muted)" }}>
+                    {state}</span>)}
+                <button type="button" style={{ ...ghostButton, padding: "2px 9px",
+                                               marginLeft: "auto" }}
+                        title="Take this season off the calendar"
+                        onClick={() => setDraft({ ...draft, seasons:
+                          draft.seasons.filter((_, j) => j !== i) })}>
+                  Remove</button>
+              </div>);
+          })}
         </div>)}
       {msg && <p style={{ fontSize: 13, marginTop: 10 }}>{msg}</p>}
       <button style={{ ...buttonStyle, marginTop: 12 }} onClick={save}

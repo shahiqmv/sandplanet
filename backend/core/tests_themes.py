@@ -1,7 +1,7 @@
 """The app's seasonal look (owner 2026-12-02): a standard theme Admin can
 change from year to year, a seasonal one between two dates, and nothing of
 either on a document, in another app or on a sister company's instance."""
-from datetime import date, timedelta
+from datetime import timedelta
 
 from django.utils import timezone
 
@@ -29,79 +29,135 @@ class ThemeTests(BaseCase):
         self.addCleanup(brand.invalidate)
         self.admin = make_user("th_admin", User.Role.ADMIN)
         self.client.force_authenticate(self.admin)
+        self.today = timezone.localdate()
 
-    def put(self, **data):
-        return self.client.put("/api/v1/appearance", data, format="json")
+    def put(self, standard="classic", seasons=None, **extra):
+        return self.client.put(
+            "/api/v1/appearance",
+            {"standard": standard, "seasons": seasons or [], **extra},
+            format="json")
+
+    def season(self, theme, start, end):
+        """A season from `start` to `end` days from today."""
+        return {"theme": theme,
+                "from": str(self.today + timedelta(days=start)),
+                "to": str(self.today + timedelta(days=end))}
 
     def theme(self):
         return self.client.get("/api/v1/brand").data["theme"]
 
     def test_the_app_opens_in_the_classic_theme(self):
         t = self.theme()
-        self.assertEqual((t["key"], t["kind"], t["until"]),
-                         ("classic", "standard", None))
+        self.assertEqual((t["key"], t["kind"], t["until"], t["band"]),
+                         ("classic", "standard", None, None))
         self.assertEqual(t["colours"]["primary"], "#16527e")
         r = self.client.get("/api/v1/appearance")
-        self.assertEqual((r.data["standard"], r.data["season"]),
-                         ("classic", ""))
+        self.assertEqual((r.data["standard"], r.data["seasons"]),
+                         ("classic", []))
         kinds = {x["key"]: x["kind"] for x in r.data["themes"]}
         self.assertEqual(kinds["classic"], "standard")
-        self.assertIn("season", kinds.values())
+        # Christmas and New Year, and Ramadan and Eid, are there to pick
+        for key in ("festive", "ramadan", "eid"):
+            self.assertEqual(kinds[key], "season")
 
     def test_admin_changes_the_standard_shade(self):
-        r = self.put(standard="midnight")
+        r = self.put("midnight")
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(r.data["active"]["key"], "midnight")
         self.assertEqual(self.theme()["colours"],
                          themes.THEMES["midnight"][3])
+        self.assertIsNone(self.theme()["band"])
         self.assertTrue(AuditLog.objects.filter(
             event="APPEARANCE_SET", actor=self.admin).exists())
 
     def test_a_season_runs_between_its_dates_and_comes_off_by_itself(self):
-        today = timezone.localdate()
-        r = self.put(standard="classic", season="festive",
-                     **{"from": str(today - timedelta(days=2)),
-                        "to": str(today + timedelta(days=10))})
+        r = self.put(seasons=[self.season("festive", -2, 10)])
         self.assertEqual(r.status_code, 200, r.data)
+        last = self.today + timedelta(days=10)
         t = self.theme()
         self.assertEqual((t["key"], t["kind"], t["until"]),
-                         ("festive", "season", today + timedelta(days=10)))
+                         ("festive", "season", last))
+        # the season dresses the band; the screens keep the standard theme
+        self.assertEqual(t["band"], themes.THEMES["festive"][3])
+        self.assertEqual(t["colours"], themes.THEMES["classic"][3])
         params = brand.brand()["theme_params"]
-        last = today + timedelta(days=10)
         self.assertEqual(themes.active(params, last)["key"], "festive")
         self.assertEqual(themes.active(params, last + timedelta(days=1))["key"],
                          "classic")
         self.assertEqual(
-            themes.active(params, today - timedelta(days=3))["key"], "classic")
+            themes.active(params, self.today - timedelta(days=3))["key"],
+            "classic")
+
+    def test_the_year_is_set_ahead_season_by_season(self):
+        """Christmas now and Ramadan and Eid to come, each with its own
+        dates; between them the app is in its standard theme."""
+        r = self.put("azure", [self.season("ramadan", 60, 89),
+                               self.season("festive", 0, 30),
+                               self.season("eid", 90, 96)])
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual([x["theme"] for x in r.data["seasons"]],
+                         ["festive", "ramadan", "eid"])      # in date order
+        params = brand.brand()["theme_params"]
+
+        def on(days):
+            return themes.active(params, self.today + timedelta(days=days))
+
+        self.assertEqual([on(d)["key"] for d in (0, 30, 31, 59, 60, 89, 90,
+                                                 96, 97)],
+                         ["festive", "festive", "azure", "azure", "ramadan",
+                          "ramadan", "eid", "eid", "azure"])
+        self.assertEqual(on(70)["colours"], themes.THEMES["azure"][3])
+        self.assertEqual(on(70)["band"], themes.THEMES["ramadan"][3])
 
     def test_a_season_set_for_later_waits_for_its_first_day(self):
-        today = timezone.localdate()
-        self.put(standard="azure", season="evergreen",
-                 **{"from": str(today + timedelta(days=5)),
-                    "to": str(today + timedelta(days=20))})
+        self.put("azure", [self.season("eid", 5, 20)])
         self.assertEqual(self.theme()["key"], "azure")
+        self.assertIsNone(self.theme()["band"])
         r = self.client.get("/api/v1/appearance")
-        self.assertEqual((r.data["season"], r.data["active"]["key"]),
-                         ("evergreen", "azure"))
+        self.assertEqual(([x["theme"] for x in r.data["seasons"]],
+                          r.data["active"]["key"]), (["eid"], "azure"))
+
+    def test_a_season_saved_before_the_calendar_keeps_running(self):
+        """The first version kept one season in three parameters; one set
+        that way is still read, and the old screen's save still works."""
+        for key, value in (("app_theme_season", "festive"),
+                           ("app_theme_from", str(self.today)),
+                           ("app_theme_to", str(self.today + timedelta(days=9)))):
+            CompanyParameter.objects.create(key=key, value=value)
+        brand.invalidate()
+        self.assertEqual(self.theme()["key"], "festive")
+        r = self.client.get("/api/v1/appearance")
+        self.assertEqual([x["theme"] for x in r.data["seasons"]], ["festive"])
+        # a window still open on the old screen sends one season
+        r = self.client.put("/api/v1/appearance", {
+            "standard": "classic", "season": "ramadan",
+            "from": str(self.today), "to": str(self.today)}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self.theme()["key"], "ramadan")
+        self.assertEqual(CompanyParameter.objects.get(
+            key="app_theme_season").value, "")
 
     def test_what_is_refused(self):
-        day = date(2027, 1, 10)
-        for data, why in (
-                ({"standard": "festive"}, "standard theme"),
-                ({"standard": "nonsense"}, "standard theme"),
-                ({"standard": "classic", "season": "midnight",
-                  "from": str(day), "to": str(day)}, "not a seasonal"),
-                ({"standard": "classic", "season": "festive"}, "first and last"),
-                ({"standard": "classic", "season": "festive",
-                  "from": str(day), "to": str(day - timedelta(days=1))},
-                 "before the first"),
-                ({"standard": "classic", "season": "festive",
-                  "from": str(day), "to": str(day + timedelta(days=200))},
-                 "four months")):
-            with self.subTest(data=data):
-                r = self.put(**data)
+        for seasons, why in (
+                ([{"theme": "midnight", "from": "2027-01-10",
+                   "to": "2027-01-12"}], "not a seasonal"),
+                ([{"theme": "festive"}], "first and last"),
+                ([{"theme": "festive", "from": "2027-01-10",
+                   "to": "2027-01-09"}], "before the first"),
+                ([{"theme": "festive", "from": "2027-01-10",
+                   "to": "2027-07-30"}], "four months"),
+                ([{"theme": "festive", "from": "2027-01-01",
+                   "to": "2027-01-20"},
+                  {"theme": "ramadan", "from": "2027-01-20",
+                   "to": "2027-02-20"}], "overlap")):
+            with self.subTest(seasons=seasons):
+                r = self.put(seasons=seasons)
                 self.assertEqual(r.status_code, 400)
                 self.assertIn(why, r.data["detail"])
+        for standard in ("festive", "nonsense"):
+            r = self.put(standard)
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("standard theme", r.data["detail"])
         self.assertFalse(CompanyParameter.objects.filter(
             key__startswith="app_theme").exists())
 
@@ -110,17 +166,23 @@ class ThemeTests(BaseCase):
             self.client.force_authenticate(make_user(f"th_{role}", role))
             self.assertEqual(self.client.get("/api/v1/appearance").status_code,
                              403)
-            self.assertEqual(self.put(standard="midnight").status_code, 403)
+            self.assertEqual(self.put("midnight").status_code, 403)
 
     def test_a_document_never_wears_the_season(self):
-        today = timezone.localdate()
-        self.put(standard="steel", season="festive",
-                 **{"from": str(today), "to": str(today)})
+        self.put("steel", [self.season("festive", 0, 0)])
         self.assertEqual(self.theme()["key"], "festive")
         # the letterhead's colours are the company's, whatever the app wears
         self.assertEqual(brand.colour("primary"), "#16527E")
         self.assertEqual(self.client.get("/api/v1/brand").data["colours"]
                          ["primary"], "#16527E")
+
+    def test_a_season_sits_over_whichever_standard_theme_is_set(self):
+        self.put("steel", [self.season("eid", 0, 0)])
+        t = self.theme()
+        self.assertEqual((t["key"], t["standard"]), ("eid", "steel"))
+        self.assertEqual(t["colours"], themes.THEMES["steel"][3])
+        self.assertEqual(t["band"]["primary"],
+                         themes.THEMES["eid"][3]["primary"])
 
     def test_a_sister_company_is_offered_none(self):
         """It spells out its own features and colours; a shade of another
@@ -133,7 +195,7 @@ class ThemeTests(BaseCase):
         self.assertFalse(d["features"]["themes"])
         self.assertIsNone(d["theme"])
         self.assertEqual(self.client.get("/api/v1/appearance").status_code, 404)
-        self.assertEqual(self.put(standard="midnight").status_code, 404)
+        self.assertEqual(self.put("midnight").status_code, 404)
 
     def test_every_theme_carries_white_text_on_its_band(self):
         """The band and the active menu item are white on `primary`; a
@@ -148,3 +210,28 @@ class ThemeTests(BaseCase):
                         contrast_with_white(colours[token]), 4.5, token)
                 # the soft fill sits under dark text
                 self.assertGreater(_luminance(colours["soft"]), 0.75)
+
+    def test_every_seasons_band_is_drawn_and_carries_white_text(self):
+        """A season's band is a sweep of tones laid out in the stylesheet;
+        each tone under the white menu must hold it."""
+        import re
+        from pathlib import Path
+
+        from django.conf import settings
+        css = (Path(settings.BASE_DIR).parent / "frontend" / "src"
+               / "index.css").read_text()
+        for key, (_label, kind, _note, _c) in themes.THEMES.items():
+            if kind != "season":
+                continue
+            with self.subTest(season=key):
+                m = re.search(r'html\[data-theme="%s"\] \.topbar,\s*'
+                              r'\.theme-band\[data-band="%s"\] \{(.*?)\n\}'
+                              % (key, key), css, re.S)
+                self.assertIsNotNone(m, "no band drawn for this season")
+                # the tones under the menu — not the ribbon beneath them
+                under = re.search(r"background:(.*?);", m.group(1), re.S)
+                tones = re.findall(r"#[0-9a-fA-F]{6}", under.group(1))
+                self.assertGreaterEqual(len(tones), 2)
+                for tone in tones:
+                    self.assertGreaterEqual(contrast_with_white(tone), 4.5,
+                                            tone)
