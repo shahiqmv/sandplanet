@@ -113,7 +113,7 @@ const IMPORT_CHAIN = ["HO_PURCHASING", "DIRECTOR", "FINANCE", "ADMIN", "QS",
 const COMMERCIAL = ["QS", "DIRECTOR", "ADMIN", "SIGNATORY", "PM",
                     "ACCOUNTANT"];
 const COMMERCIAL_PAGES = ["commercial", "claims-register",
-                          "variations-register"];
+                          "variations-register", "commercial-deadlines"];
 const NAV_GROUPS = [
   // Not everything in the queue is an approval (DMA issues, MRs to
   // action, payments) — "My Tasks", not "Approvals" (owner, 2026-07-08)
@@ -166,6 +166,7 @@ const NAV_GROUPS = [
     subs: [["commercial", "Commercial Home", COMMERCIAL],
            ["claims-register", "Claims", COMMERCIAL],
            ["variations-register", "Variations", COMMERCIAL],
+           ["commercial-deadlines", "Deadlines", COMMERCIAL],
            // Offers, before there is a project to put them on. A site PM
            // sees their own site's enquiries — they walked the job (owner
            // 2026-09-08).
@@ -1661,8 +1662,11 @@ export default function App() {
             <ErrorBoundary label="Commercial">
               <CommercialPage
                 view={{ commercial: "home", "claims-register": "claims",
-                        "variations-register": "variations" }[hoPage]}
-                onGo={(key) => setHoPage(key)}
+                        "variations-register": "variations",
+                        "commercial-deadlines": "deadlines" }[hoPage]}
+                // only to a page this person's menu offers
+                onGo={(key) => { if (groups.some((g) =>
+                  g.subs.some(([k]) => k === key))) setHoPage(key); }}
                 onOpenTender={(id) => { setTenderToOpen(id);
                                         setHoPage("tenders"); }}
                 onOpenProject={(id, tab, claimId) => setDocView({

@@ -10,6 +10,7 @@ It reads and nothing else. The figures are the ones each project's own
 Claims tab shows — the same valuation, the same revenue summary.
 """
 from collections import Counter
+from datetime import timedelta
 
 from django.utils import timezone
 
@@ -19,6 +20,8 @@ from .models import Project, SitePmHistory, Variation
 # Those who work the commercial side or sign what comes of it. The
 # accountant is a Finance user with the Accountant access added.
 ROLES = ("QS", "DIRECTOR", "ADMIN", "SIGNATORY", "PM")
+# projects still being built — the ones a date can still be missed on
+LIVE = ("AWARDED", "ACTIVE", "ON_HOLD")
 
 # what a project's row counts as still to be done on its claims
 OPEN = ("DRAFT", "SUBMITTED", "CERTIFIED")
@@ -117,6 +120,10 @@ def overview(user, scope="all"):
     attention += [a for v in variations if (a := _variation_attention(v))]
     attention += _tender_attention(user, scope, today)
     attention.sort(key=lambda a: (a["rank"], -(a["days"] or 0)))
+    dates = (_claim_dates(projects, rows, claims, today)
+             + _project_dates(projects, rows, today)
+             + _tender_dates(user, scope, today))
+    dates.sort(key=lambda d: (d["on"], d["kind"], d["what"]))
     return {
         "scope": scope,
         # the switch is for someone who has projects of their own
@@ -128,6 +135,7 @@ def overview(user, scope="all"):
         "variations": variations,
         "variation_counts": dict(Counter(v["status"] for v in variations)),
         "attention": attention,
+        "deadlines": dates,
     }
 
 
@@ -283,3 +291,175 @@ def _tender_attention(user, scope, today):
             {"type": "tender", "tender_id": t.id},
             days=_days(q.issued_at, today)))
     return out
+
+
+# ---- the dates the commercial side works to --------------------------------
+#
+# One list of every date with money or entitlement hanging on it, each from
+# the record that already holds it — nothing is typed in twice. A date that
+# has passed stays on the list while the thing it was for is still undone.
+
+def _date(kind, on, what, where, text, open_, today, amount=None,
+          currency=""):
+    return {"kind": kind, "on": on, "left": (on - today).days, "what": what,
+            "where": where, "text": text, "amount": amount,
+            "currency": currency, "open": open_}
+
+
+def _add_months(d, months):
+    import calendar
+    from datetime import date
+    y, m = divmod(d.month - 1 + months, 12)
+    y, m = d.year + y, m + 1
+    return date(y, m, min(d.day, calendar.monthrange(y, m)[1]))
+
+
+def _claim_dates(projects, rows, claims, today):
+    """When each certified claim falls due, and when each project's next
+    claim is — a month on from the day its last one ran to, the cycle the
+    company claims on."""
+    from .models import ProgressClaim
+    from .receivables import due_date
+    by_id = {p.id: p for p in projects}
+    out = []
+    unpaid = [c["id"] for c in claims if c["status"] == "CERTIFIED"]
+    objs = {c.id: c for c in ProgressClaim.objects.filter(
+        id__in=unpaid).select_related("project")}
+    for c in claims:
+        if c["id"] not in objs:
+            continue
+        claim = objs[c["id"]]
+        out.append(_date(
+            "payment", due_date(claim), claim.ipc_ref,
+            f"{c['project_code']} · {c['site_code']}",
+            "payment due on the certified claim"
+            + (f" · {c['invoice_no']}" if c["invoice_no"] else ""),
+            {"type": "claim", "project_id": c["project_id"],
+             "claim_id": c["id"]}, today,
+            amount=c["net_to_pay"], currency=c["currency"]))
+    for row in rows:
+        p = by_id[row["id"]]
+        if p.status not in LIVE:
+            continue
+        mine = [c for c in claims if c["project_id"] == p.id
+                and not c["variation_ref"]]
+        # one already being written or with the Director is the next claim
+        if any(c["status"] in ("DRAFT", "SUBMITTED") for c in mine):
+            continue
+        ran_to = [c["work_done_upto"] for c in mine
+                  if c["claim_type"] != "ADVANCE" and c["work_done_upto"]]
+        if not ran_to:
+            continue
+        last = max(ran_to)
+        out.append(_date(
+            "claim", _add_months(last, 1), "Next claim",
+            f"{p.code} · {p.site.code}",
+            f"the last ran to {last.strftime('%d %b %Y')}",
+            {"type": "project", "project_id": p.id, "tab": "claims"}, today))
+    return out
+
+
+def _project_dates(projects, rows, today):
+    """Completion, the end of defects liability, the covers that expire and
+    the notices of delay still to serve."""
+    from .models import (DelayEvent, ExtensionOfTime, HandoverDossier,
+                         ProjectBond, UnitHandover)
+    by_id = {p.id: p for p in projects}
+    held = {r["id"]: (r["retention_held"], r["currency"]) for r in rows}
+    ids = list(by_id)
+    out = []
+
+    def where(p):
+        return f"{p.code} · {p.site.code}"
+
+    # the completion date as extended, where an extension of time moved it
+    moved = {}
+    for e in ExtensionOfTime.objects.filter(
+            project_id__in=ids, revised_completion__isnull=False):
+        moved[e.project_id] = max(moved.get(e.project_id,
+                                            e.revised_completion),
+                                  e.revised_completion)
+    for p in projects:
+        on = moved.get(p.id) or p.planned_completion
+        if on and p.status in LIVE and not p.actual_completion:
+            out.append(_date(
+                "completion", on, "Completion", where(p),
+                "date for completion"
+                + (" as extended" if p.id in moved else "")
+                + (f" — damages: {p.liquidated_damages}"
+                   if p.liquidated_damages else ""),
+                {"type": "project", "project_id": p.id}, today))
+
+    def retention(p):
+        amount, ccy = held.get(p.id, (0, ""))
+        return (amount, ccy) if amount and amount > 0 else (None, "")
+
+    # Defects liability: retention is released against it, so a period
+    # that has ended stays on the list while retention is still held.
+    for d in HandoverDossier.objects.filter(project_id__in=ids):
+        p = by_id[d.project_id]
+        on = d.defects_liability_ends()
+        amount, ccy = retention(p)
+        if on and (on >= today or amount):
+            out.append(_date(
+                "dlp", on, "Defects liability ends", where(p),
+                "retention still held" if amount
+                else f"taken over {d.taking_over_on.strftime('%d %b %Y')}",
+                {"type": "project", "project_id": p.id, "tab": "handover"},
+                today, amount=amount, currency=ccy))
+    for h in (UnitHandover.objects.filter(unit__project_id__in=ids,
+                                          handed_over_on__isnull=False)
+              .select_related("unit")):
+        p = by_id[h.unit.project_id]
+        on = h.defects_liability_ends()
+        if on and on >= today:
+            out.append(_date(
+                "dlp", on, f"Defects liability ends — {h.unit.ref}",
+                where(p),
+                f"handed over {h.handed_over_on.strftime('%d %b %Y')}",
+                {"type": "project", "project_id": p.id, "tab": "units"},
+                today))
+
+    for b in ProjectBond.objects.filter(
+            project_id__in=ids, expiry_date__isnull=False).exclude(
+            status="CANCELLED"):
+        p = by_id[b.project_id]
+        # an expired cover on a job still running is a cover to renew; on a
+        # finished job it is just history
+        if b.expiry_date < today and p.status not in LIVE:
+            continue
+        out.append(_date(
+            "cover", b.expiry_date, f"{b.get_kind_display()} expires",
+            where(p), b.insurer or b.policy_ref or "policy on file",
+            {"type": "project", "project_id": p.id, "tab": "bonds"}, today,
+            amount=b.insured_value, currency=b.currency))
+
+    # A delay at the Employer's risk with no notice served: the entitlement
+    # lapses on the contract's time bar, counted from the day it began.
+    for e in (DelayEvent.objects.filter(
+            project_id__in=ids, responsibility="EMPLOYER",
+            notice__isnull=True).select_related("document")):
+        p = by_id[e.project_id]
+        if not p.notice_period_days:
+            continue                    # no clock set: none is invented
+        out.append(_date(
+            "notice", e.started_on + timedelta(days=p.notice_period_days),
+            f"Notice of delay to serve — {e.document.ref}", where(p),
+            e.title, {"type": "page", "page": "contract"}, today))
+    return out
+
+
+def _tender_dates(user, scope, today):
+    from . import tenders as svc
+    if not svc.can_view(user):
+        return []
+    qs = svc.visible_to(user).filter(
+        document__status__in=svc.WORKING_STATUSES, due_date__isnull=False)
+    if scope == "mine":
+        qs = qs.filter(assigned_to=user)
+    return [_date("tender", t.due_date, t.document.ref,
+                  f"{t.client_name} · {t.document.site.code}"
+                  if t.document.site_id else t.client_name,
+                  f"submission due — {t.title}",
+                  {"type": "tender", "tender_id": t.id}, today)
+            for t in qs]

@@ -296,3 +296,178 @@ class NeedsAttentionTests(DeskBase):
         self.assertEqual(len(self.notes(scope="mine", group="tenders")), 1)
         # someone with nothing of their own reads everything
         self.assertEqual(len(self.notes(other_qs, "mine", "tenders")), 1)
+
+
+class DeadlineTests(DeskBase):
+    """The dates the commercial side works to, each read from the record
+    that already holds it."""
+
+    def dates(self, kind=None, user=None, scope=None):
+        d = self.desk(user, scope).data["deadlines"]
+        return [x for x in d if not kind or x["kind"] == kind]
+
+    def claim_to(self, upto, pct="50"):
+        """A claim certified for work up to a day."""
+        c = self._create()
+        self.client.post(f"/api/v1/claims/{c['id']}/meta",
+                         {"work_done_upto": upto.isoformat()}, format="json")
+        self._value_pct(c["id"], {"A": pct, "B": pct})
+        self._status(c["id"], "SUBMITTED")
+        self._status(c["id"], "CERTIFIED")
+        return c
+
+    def test_a_certified_claim_falls_due_on_the_clients_credit_period(self):
+        from django.utils import timezone
+        today = timezone.localdate()
+        self.project.client_credit_days = 30
+        self.project.save(update_fields=["client_credit_days"])
+        c = self.claim_to(today - timedelta(days=12))
+        ProgressClaim.objects.filter(pk=c["id"]).update(
+            certified_at=timezone.now() - timedelta(days=10))
+        (d,) = self.dates("payment")
+        self.assertEqual(
+            (d["what"], d["on"], d["left"], d["open"]),
+            ("IPC-01", today + timedelta(days=20), 20,
+             {"type": "claim", "project_id": self.project.id,
+              "claim_id": c["id"]}))
+        self.assertGreater(D(str(d["amount"])), 0)
+        ProgressClaim.objects.filter(pk=c["id"]).update(status="PAID")
+        self.assertEqual(self.dates("payment"), [])
+
+    def test_the_next_claim_is_a_month_on_from_the_last(self):
+        self.assertEqual(self.dates("claim"), [])           # nothing claimed
+        self.claim_to(date(2026, 1, 31))
+        (d,) = self.dates("claim")
+        self.assertEqual((d["what"], d["on"], d["text"], d["open"]),
+                         ("Next claim", date(2026, 2, 28),
+                          "the last ran to 31 Jan 2026",
+                          {"type": "project", "project_id": self.project.id,
+                           "tab": "claims"}))
+        # once it is being written it is no longer a date to remember
+        self._create()
+        self.assertEqual(self.dates("claim"), [])
+
+    def test_an_advance_alone_sets_no_claim_cycle(self):
+        a = self._create({"claim_type": "ADVANCE"})
+        self._status(a["id"], "SUBMITTED")
+        self._status(a["id"], "CERTIFIED")
+        self.assertEqual(self.dates("claim"), [])
+
+    def test_the_date_for_completion_and_an_extension_of_it(self):
+        from . import contract
+        self.project.planned_completion = date(2027, 3, 31)
+        self.project.liquidated_damages = "0.5% a week"
+        self.project.save()
+        (d,) = self.dates("completion")
+        self.assertEqual((d["on"], d["text"]),
+                         (date(2027, 3, 31),
+                          "date for completion — damages: 0.5% a week"))
+        event, err = contract.log_delay(project=self.project, user=self.qs, data={
+            "title": "Barge held by weather", "cause": "WEATHER",
+            "started_on": "2026-10-01", "responsibility": "NEUTRAL"})
+        self.assertIsNone(err)
+        eot, err = contract.create_eot(project=self.project, user=self.qs,
+                                       data={"delay_event_ids": [event.id]})
+        self.assertIsNone(err)
+        eot.revised_completion = date(2027, 4, 20)
+        eot.save(update_fields=["revised_completion"])
+        (d,) = self.dates("completion")
+        self.assertEqual(d["on"], date(2027, 4, 20))
+        self.assertIn("as extended", d["text"])
+        self.project.actual_completion = date(2027, 4, 2)
+        self.project.save()
+        self.assertEqual(self.dates("completion"), [])
+
+    def test_defects_liability_and_the_retention_held_against_it(self):
+        from django.utils import timezone
+        from .models import HandoverDossier
+        today = timezone.localdate()
+        self.project.defects_liability_months = 12
+        self.project.save()
+        dossier = HandoverDossier.objects.create(
+            project=self.project, created_by=self.qs,
+            taking_over_on=date(today.year, today.month, 1))
+        (d,) = self.dates("dlp")
+        self.assertEqual((d["what"], d["on"], d["amount"]),
+                         ("Defects liability ends",
+                          date(today.year + 1, today.month, 1), None))
+        self.assertEqual(d["open"]["tab"], "handover")
+        # over, and nothing held: finished
+        dossier.taking_over_on = date(today.year - 2, 1, 15)
+        dossier.save()
+        self.assertEqual(self.dates("dlp"), [])
+        # over, with retention still held: money to ask for
+        self.claim_to(today - timedelta(days=40))
+        (d,) = self.dates("dlp")
+        self.assertEqual(d["text"], "retention still held")
+        self.assertEqual(D(str(d["amount"])), D("150"))     # 10% of 1,500
+        self.assertLess(d["left"], 0)
+
+    def test_a_unit_handed_over_runs_its_own_period(self):
+        from django.utils import timezone
+        from .models import ProjectUnit, UnitHandover
+        today = timezone.localdate()
+        self.project.defects_liability_months = 6
+        self.project.save()
+        unit = ProjectUnit.objects.create(project=self.project, ref="D-04")
+        UnitHandover.objects.create(
+            unit=unit, offered_on=today, offered_by=self.qs,
+            handed_over_on=date(today.year, today.month, 1))
+        (d,) = self.dates("dlp")
+        self.assertEqual(d["what"], "Defects liability ends — D-04")
+        self.assertEqual(d["open"]["tab"], "units")
+        self.assertGreater(d["left"], 150)
+
+    def test_a_cover_about_to_expire(self):
+        from django.utils import timezone
+        from .models import ProjectBond
+        today = timezone.localdate()
+        ProjectBond.objects.create(
+            project=self.project, kind="PB", status="ISSUED",
+            created_by=self.qs,
+            insurer="Atoll Insurance", insured_value="300",
+            currency="USD", expiry_date=today + timedelta(days=25))
+        ProjectBond.objects.create(
+            project=self.project, kind="CAR", status="CANCELLED",
+            created_by=self.qs,
+            expiry_date=today + timedelta(days=5))
+        (d,) = self.dates("cover")
+        self.assertEqual((d["what"], d["text"], d["left"], d["open"]["tab"]),
+                         ("Performance Bond expires", "Atoll Insurance", 25,
+                          "bonds"))
+
+    def test_a_delay_at_the_employers_risk_with_no_notice_served(self):
+        from . import contract
+        data = {"title": "Access to villa 9 not given", "cause": "ACCESS",
+                "started_on": "2026-11-10", "responsibility": "EMPLOYER"}
+        event, err = contract.log_delay(project=self.project, user=self.qs,
+                                        data=data)
+        self.assertIsNone(err)
+        self.assertEqual(self.dates("notice"), [])    # no clock on the contract
+        self.project.notice_period_days = 28
+        self.project.save()
+        (d,) = self.dates("notice")
+        self.assertEqual((d["on"], d["text"], d["open"]),
+                         (date(2026, 12, 8), "Access to villa 9 not given",
+                          {"type": "page", "page": "contract"}))
+        self.assertIn(event.document.ref, d["what"])
+        # our own delay carries no notice to serve
+        event.responsibility = "CONTRACTOR"
+        event.save()
+        self.assertEqual(self.dates("notice"), [])
+
+    def test_a_tender_being_priced_has_its_due_date(self):
+        due = date.today() + timedelta(days=40)
+        r = self.client.post("/api/v1/tenders", {
+            "site_id": self.site.id, "client_name": "Lagoon Resorts",
+            "title": "Spa refit", "due_date": due.isoformat()}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        (d,) = self.dates("tender")
+        self.assertEqual((d["on"], d["left"], d["text"], d["open"]),
+                         (due, 40, "submission due — Spa refit",
+                          {"type": "tender", "tender_id": r.data["id"]}))
+        # in date order with everything else
+        self.project.planned_completion = date.today() + timedelta(days=5)
+        self.project.save()
+        self.assertEqual([x["kind"] for x in self.dates()],
+                         ["completion", "tender"])

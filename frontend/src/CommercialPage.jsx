@@ -57,7 +57,7 @@ const pill = (on) => ({
 // back where it was left — and is then read again, for the claim just
 // worked on.
 const kept = { scope: null, data: null, status: "open", voStatus: "open",
-               projectId: "", q: "", closed: false };
+               dueKind: "all", projectId: "", q: "", closed: false };
 
 export default function CommercialPage({ view, onGo, onOpenProject,
                                          onOpenTender }) {
@@ -70,10 +70,11 @@ export default function CommercialPage({ view, onGo, onOpenProject,
   // them on its way to the register
   const [status, setStatus] = useState(kept.status);
   const [voStatus, setVoStatus] = useState(kept.voStatus);
+  const [dueKind, setDueKind] = useState(kept.dueKind);
   const [projectId, setProjectId] = useState(kept.projectId);
   const [q, setQ] = useState(kept.q);
   const [closed, setClosed] = useState(kept.closed);
-  Object.assign(kept, { status, voStatus, projectId, q, closed });
+  Object.assign(kept, { status, voStatus, dueKind, projectId, q, closed });
 
   useEffect(() => {
     let stale = false;
@@ -115,6 +116,7 @@ export default function CommercialPage({ view, onGo, onOpenProject,
   const openNote = (o) => (
     o.type === "claim" ? onOpenProject(o.project_id, "claims", o.claim_id)
     : o.type === "tender" ? onOpenTender(o.tender_id)
+    : o.type === "page" ? onGo(o.page)
     : onOpenProject(o.project_id, o.tab));
 
   if (view === "claims") {
@@ -128,6 +130,11 @@ export default function CommercialPage({ view, onGo, onOpenProject,
       status={voStatus} setStatus={setVoStatus} projectId={projectId}
       setProjectId={setProjectId} q={q} setQ={setQ}
       onOpenProject={onOpenProject} />;
+  }
+  if (view === "deadlines") {
+    return <Deadlines data={data} switcher={switcher} busy={busy}
+      kind={dueKind} setKind={setDueKind} q={q} setQ={setQ}
+      onOpen={openNote} />;
   }
   return <Home data={data} switcher={switcher} busy={busy} q={q} setQ={setQ}
     closed={closed} setClosed={setClosed} toClaims={toClaims}
@@ -734,6 +741,138 @@ function VariationsRegister({ data, switcher, busy, status, setStatus,
             site and project, the latest first. An omission is shown as a
             minus.
           </p>)}
+      </section>
+    </>
+  );
+}
+
+
+// The dates the commercial side works to (owner 2026-12-02): when a tender
+// is due, a certified claim falls due, the next claim is, the works are to
+// be complete, defects liability ends, a bond or insurance expires, and a
+// notice of delay must be served. Each is read from the record that holds
+// it. One that has passed stays while what it was for is still undone.
+const DUE_KINDS = [["tender", "Tenders"], ["payment", "Payments due"],
+                   ["claim", "Next claims"], ["completion", "Completion"],
+                   ["dlp", "Defects liability"], ["cover", "Bonds & insurance"],
+                   ["notice", "Notices to serve"]];
+const DUE_LABEL = { tender: "Tender", payment: "Payment due",
+                    claim: "Next claim", completion: "Completion",
+                    dlp: "Defects liability", cover: "Bond / insurance",
+                    notice: "Notice" };
+const DUE_TONE = { tender: "info", payment: "ok", claim: "info",
+                   completion: "warn", dlp: "info", cover: "warn",
+                   notice: "alert" };
+const SPANS = [["Overdue", (n) => n < 0], ["This week", (n) => n >= 0 && n <= 7],
+               ["Next 30 days", (n) => n > 7 && n <= 30],
+               ["Later", (n) => n > 30]];
+
+function Deadlines({ data, switcher, busy, kind, setKind, q, setQ, onOpen }) {
+  const term = q.trim().toLowerCase();
+  const all = data.deadlines || [];
+  const found = all.filter((d) => !term
+    || `${d.what} ${d.where} ${d.text}`.toLowerCase().includes(term));
+  const rows = found.filter((d) => kind === "all" || d.kind === kind);
+  const n = (k) => found.filter((d) => k === "all" || d.kind === k).length;
+  const when = (left) => left === 0 ? "today"
+    : left < 0 ? `${days(-left)} overdue` : `in ${days(left)}`;
+
+  return (
+    <>
+      <Eyebrow meta={data.scope === "mine" ? "my projects" : "all projects"}>
+        Deadlines</Eyebrow>
+      <section style={card}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap",
+                      alignItems: "center", marginBottom: 8 }}>
+          <button style={pill(kind === "all")} onClick={() => setKind("all")}>
+            All · {n("all")}</button>
+          {DUE_KINDS.filter(([k]) => n(k) > 0 || kind === k).map(([k, label]) => (
+            <button key={k} style={pill(kind === k)}
+                    onClick={() => setKind(k)}>{label} · {n(k)}</button>))}
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap",
+                      alignItems: "center", marginBottom: 10 }}>
+          <input value={q} onChange={(e) => setQ(e.target.value)}
+                 placeholder="Project, site, client or reference"
+                 aria-label="Find a deadline"
+                 style={{ ...inputStyle, flex: "1 1 220px", maxWidth: 320 }} />
+          {switcher}
+        </div>
+        <div style={{ overflowX: "auto", opacity: busy ? 0.6 : 1 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr>
+              <th style={th}>Date</th>
+              <th style={th} />
+              <th style={th}>What</th>
+              <th style={th}>Project</th>
+              <th style={{ ...th, textAlign: "right" }}>Amount</th>
+            </tr></thead>
+            <tbody>
+              {SPANS.map(([label, within]) => {
+                const mine = rows.filter((d) => within(d.left));
+                if (!mine.length) return null;
+                const late = label === "Overdue";
+                return (
+                  <Fragment key={label}>
+                    <tr>
+                      <td colSpan={5}
+                          style={{ ...td, fontWeight: 700, fontSize: 12.5,
+                                   background: late ? "#fdecea"
+                                     : "var(--sky-soft,#eef4f9)",
+                                   color: late ? "var(--red-fg)"
+                                               : "var(--navy)",
+                                   borderTop:
+                                     "2px solid var(--sp-border,#d8e1e8)" }}>
+                        {label}
+                        <span style={{ fontWeight: 400, marginLeft: 8,
+                                       color: "var(--muted)", fontSize: 12 }}>
+                          {mine.length}</span>
+                      </td>
+                    </tr>
+                    {mine.map((d, i) => (
+                      <tr key={`${label}-${i}`} style={{ cursor: "pointer" }}
+                          title="Open it" onClick={() => onOpen(d.open)}>
+                        <td style={{ ...td, whiteSpace: "nowrap" }}>
+                          <span style={{ fontWeight: 600 }}>{day(d.on)}</span>
+                          <div style={{ fontSize: 11.5,
+                                        color: d.left < 0 ? "var(--red-fg)"
+                                          : d.left <= 7 ? "var(--amber-fg)"
+                                          : "var(--muted)" }}>
+                            {when(d.left)}</div>
+                        </td>
+                        <td style={{ ...td, whiteSpace: "nowrap" }}>
+                          <Chip tone={DUE_TONE[d.kind] || "info"}>
+                            {DUE_LABEL[d.kind] || d.kind}</Chip></td>
+                        <td style={{ ...td, maxWidth: 460 }}>
+                          <span style={{ fontWeight: 600,
+                                         color: "var(--navy)" }}>{d.what}</span>
+                          <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                            {d.text}</div>
+                        </td>
+                        <td style={{ ...td, fontSize: 12.5 }}>{d.where}</td>
+                        <td style={{ ...td, textAlign: "right",
+                                     whiteSpace: "nowrap",
+                                     fontVariantNumeric: "tabular-nums" }}>
+                          {d.amount != null
+                            ? `${d.currency} ${money(d.amount)}` : ""}</td>
+                      </tr>))}
+                  </Fragment>);
+              })}
+              {rows.length === 0 && (
+                <tr><td colSpan={5} style={{ ...td, color: "var(--muted)" }}>
+                  {term ? `Nothing matches "${q.trim()}".`
+                        : "No dates on record."}</td></tr>)}
+            </tbody>
+          </table>
+        </div>
+        <p style={{ fontSize: 11.5, color: "var(--muted)", margin: "8px 0 0" }}>
+          A payment falls due on the client's credit period from the day
+          the claim was certified. The next claim is taken as a month on
+          from the day the last one ran to, and drops off once it is being
+          written. Completion is the contract date, or the date an
+          extension of time moved it to. A notice of delay is counted from
+          the day the delay began, on the project's notice period.
+        </p>
       </section>
     </>
   );

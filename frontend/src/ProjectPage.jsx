@@ -35,10 +35,14 @@ const money = (v) => v == null ? null
 export default function ProjectPage({ projectId, me, onClose, onOpenDoc,
                                       initialTab, initialClaimId }) {
   const [project, setProject] = useState(null);
-  const [tab, setTab] = useState(initialTab ? "commercial" : "overview");
   // A task ("approve VO-03") opens the project straight on the tab it
-  // lives on (owner 2026-08-22).
-  const [commTab, setCommTab] = useState(initialTab || "boq");
+  // lives on (owner 2026-08-22). Handover is a tab of its own; the rest
+  // asked for are the Commercial tab's.
+  const [tab, setTab] = useState(
+    initialTab === "handover" ? "handover"
+      : initialTab ? "commercial" : "overview");
+  const [commTab, setCommTab] = useState(
+    initialTab && initialTab !== "handover" ? initialTab : "boq");
   // a claim opened from the Variations tab (a VO claimed on its own), or
   // from the all-projects claims register
   const [openClaimId, setOpenClaimId] = useState(initialClaimId || null);
