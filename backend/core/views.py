@@ -715,6 +715,23 @@ def brand_public(request):
     return Response(brand.public_dict(request))
 
 
+@api_view(["GET", "PUT"])
+@permission_classes([IsAuthenticated])
+def appearance(request):
+    """The app's standard theme and its seasonal one — Admin's to set."""
+    from . import brand, themes
+    if request.user.role != User.Role.ADMIN:
+        return Response({"detail": "Admin only."}, status=403)
+    if not brand.brand()["features"]["themes"]:
+        return Response({"detail": "Themes are not offered here."},
+                        status=404)
+    if request.method == "PUT":
+        msg = themes.save(request.data, request.user)
+        if msg:
+            return Response({"detail": msg}, status=400)
+    return Response(themes.settings())
+
+
 @api_view(["GET", "POST", "DELETE"])
 @permission_classes([IsAuthenticated])
 def company_brand_file(request, kind):

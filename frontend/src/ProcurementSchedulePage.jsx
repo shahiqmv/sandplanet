@@ -76,7 +76,7 @@ function TrackingLine({ t }) {
          title="Open the movement timeline">
         🚢 {t.live_status || TRACK_HEALTH[t.health] || "—"}
         {t.current_eta ? ` · ETA ${fmt(t.current_eta)}` : ""}
-        <span style={{ color: "var(--sky)" }}> · timeline ▸</span>
+        <span style={{ color: "var(--link, var(--sky))" }}> · timeline ▸</span>
       </a>
       {open && (
         <div onClick={() => setOpen(false)}
@@ -391,17 +391,17 @@ function LineRow({ ln, c, member, sel, on, pick }) {
           <button style={linkBtn} onClick={() => on.edit(ln.id)}>
             {c.can_edit_plan || c.can_confirm ? "Edit" : "Remark"}</button>}
         {c.can_link && <button style={{ ...linkBtn, marginLeft: 8,
-          color: "var(--sky)" }}
+          color: "var(--link, var(--sky))" }}
           onClick={() => on.track(sel.track === ln.id ? null : ln.id)}>
           Track</button>}
         {c.show_values && (c.can_quote || ln.quotes?.length > 0) &&
-          <button style={{ ...linkBtn, marginLeft: 8, color: "var(--sky)" }}
+          <button style={{ ...linkBtn, marginLeft: 8, color: "var(--link, var(--sky))" }}
             onClick={() => on.quotes(sel.quotes === ln.id ? null : ln.id)}>
             Quotes{ln.quotes?.length ? ` · ${ln.quotes.length}` : ""}
             {ln.quotes?.some((q) => q.is_awarded) || ln.award_is_new_supplier
               ? " ✓" : ""}</button>}
         {c.can_split && ln.supply_by === "CONTRACTOR" && ln.quantity != null &&
-          <button style={{ ...linkBtn, marginLeft: 8, color: "var(--sky)" }}
+          <button style={{ ...linkBtn, marginLeft: 8, color: "var(--link, var(--sky))" }}
             title="Split this order across more than one IPR"
             onClick={() => on.split(ln.id)}>Split</button>}
         {/* A line no document will ever close: material received before the
@@ -415,7 +415,7 @@ function LineRow({ ln, c, member, sel, on, pick }) {
                 + (ln.delivered_note ? ` — ${ln.delivered_note}` : "")}
               onClick={() => on.delivered(ln.id, null)}>Reopen</button>
           ) : (
-            <button style={{ ...linkBtn, marginLeft: 8, color: "var(--sky)" }}
+            <button style={{ ...linkBtn, marginLeft: 8, color: "var(--link, var(--sky))" }}
               title="Mark received without a goods receipt"
               onClick={() => on.delivered(ln.id)}>Received</button>
           ))}
@@ -471,7 +471,7 @@ function BundleRow({ group, c, open, onToggle, pick }) {
       <td style={cell}><RiskCell risk={s.risk} /></td>
       <td style={cell}><Chip tone={STATE_TONE[s.state]}>
         {s.state.replace(/_/g, " ")}</Chip></td>
-      <td style={{ ...cell, color: "var(--sky)", whiteSpace: "nowrap" }}>
+      <td style={{ ...cell, color: "var(--link, var(--sky))", whiteSpace: "nowrap" }}>
         {open ? "Hide" : "Expand"}</td>
     </tr>
   );
@@ -1403,7 +1403,7 @@ function LinkPanel({ line, onClose, onSaved, onOpenDoc }) {
                     onClick={() => link(slot, ref)}>Link</Btn>
                 </div>
                 <button style={{ ...linkBtn, fontSize: 11.5, marginTop: 6,
-                  color: "var(--sky)" }} onClick={() => suggest(slot)}>
+                  color: "var(--link, var(--sky))" }} onClick={() => suggest(slot)}>
                   {openSlot === slot ? "Hide" : "Suggest matches"}</button>
                 {openSlot === slot && <div style={{ marginTop: 6 }}>
                   {!cands.length ? <span style={{ fontSize: 11.5,
@@ -1560,7 +1560,7 @@ function QuotesPanel({ line, canAward, onClose, onSaved, onOpenDoc }) {
             {!q.is_recommended && <button style={linkBtn} disabled={busy}
               onClick={() => recommend(q.id)}>recommend</button>}
             {canAward && !q.is_awarded && <button style={{ ...linkBtn,
-              color: "var(--sky)" }} disabled={busy}
+              color: "var(--link, var(--sky))" }} disabled={busy}
               onClick={() => award({ action: "quote", quote_id: q.id })}>
               award</button>}
             {canAward && q.is_awarded && <button style={linkBtn} disabled={busy}
@@ -1774,7 +1774,7 @@ function LineForm({ mode, c, me, line, onCancel, onSaved, focusProject }) {
             {f.item_id && <span style={{ fontSize: 11,
               color: "var(--green-fg)" }}>✓ linked to catalog</span>}
             {noItemMatch && <button type="button" onClick={addToCatalog}
-              style={{ ...linkBtn, fontSize: 11.5, color: "var(--sky)" }}>
+              style={{ ...linkBtn, fontSize: 11.5, color: "var(--link, var(--sky))" }}>
               + Add "{f.description.trim().slice(0, 28)}" to the catalog</button>}
           </L>
           <L k="Make / brand"><input style={inputStyle} value={f.make_brand}
@@ -1794,7 +1794,7 @@ function LineForm({ mode, c, me, line, onCancel, onSaved, focusProject }) {
                 <img src={f.reference_image} alt="" style={{ width: 44,
                   height: 44, objectFit: "cover", borderRadius: 4,
                   border: "1px solid var(--line)" }} />
-                <label style={{ ...linkBtn, color: "var(--sky)", fontSize: 12 }}>
+                <label style={{ ...linkBtn, color: "var(--link, var(--sky))", fontSize: 12 }}>
                   Replace<input type="file" accept="image/*"
                     style={{ display: "none" }}
                     onChange={(e) => setImgFile(e.target.files?.[0] || null)} />

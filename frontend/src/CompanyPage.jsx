@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, apiUpload } from "./api.js";
+import { loadBrand } from "./brand.js";
 import { buttonStyle, card, ghostButton, inputStyle } from "./ui.jsx";
 
 // Company identity (owner, 2026-07-08): logo image file, tax info,
@@ -62,6 +63,128 @@ const BRAND_COLOURS = [["primary", "Primary (navy)", "#16527E"], ["primary_deep"
 const BRAND_FILES = [["mark", "Letterhead mark (emblem)"], ["wordmark_white", "White wordmark (app bar)"],
                      ["emblem", "Emblem (icons)"]];
 const FEATURES = [["trading", "Trading app (/t/)"], ["rental", "Rental module"], ["profile", "Company Profile"]];
+
+// The app's look (owner 2026-12-02). The same band every day of every year
+// is monotonous: Admin picks the standard theme — a shade of the company's
+// own colour, to change from year to year — and may put a seasonal one on
+// between two dates. It comes off by itself after the last day.
+//
+// It changes the Projects app's band, accent and highlights. Documents,
+// the colours that mean something (red, amber, green), the Finance and
+// Trading apps and a sister company's instance are not touched — the last
+// is not offered this section at all (the server answers 404).
+function ThemeCard({ t, on, onPick }) {
+  const c = t.colours;
+  return (
+    <button type="button" onClick={onPick} aria-pressed={on}
+            title={t.note}
+            style={{ padding: 0, border: on ? "2px solid var(--navy)"
+                                            : "1px solid var(--line)",
+                     borderRadius: 8, background: "#fff", cursor: "pointer",
+                     overflow: "hidden", width: 168, textAlign: "left",
+                     fontFamily: "inherit" }}>
+      <div style={{ background: c.primary, borderBottom: `3px solid ${c.accent}`,
+                    color: "#fff", fontSize: 11, fontWeight: 700,
+                    letterSpacing: ".1em", padding: "7px 9px" }}>
+        SAND PLANET</div>
+      <div style={{ padding: "7px 9px", display: "flex", gap: 6,
+                    alignItems: "center" }}>
+        <span style={{ background: c.primary, color: "#fff", fontSize: 11,
+                       padding: "2px 8px", borderRadius: 5 }}>Claims</span>
+        <span style={{ background: c.soft, color: c.primary, fontSize: 11,
+                       padding: "2px 8px", borderRadius: 5 }}>Sites</span>
+      </div>
+      <div style={{ padding: "0 9px 8px" }}>
+        <div style={{ fontSize: 13, fontWeight: 600, color: "var(--ink)" }}>
+          {on ? "● " : ""}{t.label}</div>
+        <div style={{ fontSize: 11.5, color: "var(--muted)" }}>{t.note}</div>
+      </div>
+    </button>
+  );
+}
+
+function AppearanceSection() {
+  const [d, setD] = useState(null);
+  const [draft, setDraft] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const take = (r) => { setD(r); setDraft({ standard: r.standard,
+    season: r.season || "", from: r.from || "", to: r.to || "" }); };
+  useEffect(() => { api("/appearance").then(take).catch(() => {}); }, []);
+  if (!d || !draft) return null;      // not offered on this instance
+  const day = (v) => v ? new Date(`${v}T00:00:00`).toLocaleDateString("en-GB",
+    { day: "2-digit", month: "short", year: "numeric" }) : "";
+  async function save() {
+    setBusy(true); setMsg(null);
+    try {
+      take(await api("/appearance", { method: "PUT", body: draft }));
+      // everyone gets it when they next open the app; this window, now
+      await loadBrand();
+      setMsg("Saved. People see it the next time they open or reload the app.");
+    } catch (e) { setMsg(e.message); } finally { setBusy(false); }
+  }
+  const standard = d.themes.filter((t) => t.kind === "standard");
+  const season = d.themes.filter((t) => t.kind === "season");
+  const a = d.active;
+  return (
+    <div style={{ ...card, marginTop: 16 }}>
+      <h3 style={{ marginTop: 0 }}>Appearance</h3>
+      <p style={{ fontSize: 13, color: "var(--muted)", marginTop: 0 }}>
+        The colour of the app&apos;s band, accent and highlights. It does not
+        change any document, the Finance or Trading apps, or the red, amber
+        and green that mean something. In force now: <b>{a.label}</b>
+        {a.until ? ` — until ${day(a.until)}, then back to the standard `
+          + "theme" : ""}.
+      </p>
+      <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
+        Standard theme
+        <span style={{ fontWeight: 400, color: "var(--muted)" }}>
+          {" "}— the everyday look; change the shade from year to year</span>
+      </div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+        {standard.map((t) => (
+          <ThemeCard key={t.key} t={t} on={draft.standard === t.key}
+                     onPick={() => setDraft({ ...draft, standard: t.key })} />))}
+      </div>
+      <div style={{ fontSize: 13, fontWeight: 600, margin: "14px 0 6px" }}>
+        Seasonal theme
+        <span style={{ fontWeight: 400, color: "var(--muted)" }}>
+          {" "}— on between two dates, then off by itself</span>
+      </div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap",
+                    alignItems: "stretch" }}>
+        <button type="button" aria-pressed={!draft.season}
+                onClick={() => setDraft({ ...draft, season: "" })}
+                style={{ width: 168, borderRadius: 8, background: "#fff",
+                         cursor: "pointer", fontFamily: "inherit",
+                         fontSize: 13, color: "var(--muted)",
+                         border: !draft.season ? "2px solid var(--navy)"
+                                               : "1px solid var(--line)" }}>
+          {!draft.season ? "● " : ""}None</button>
+        {season.map((t) => (
+          <ThemeCard key={t.key} t={t} on={draft.season === t.key}
+                     onPick={() => setDraft({ ...draft, season: t.key })} />))}
+      </div>
+      {draft.season && (
+        <div style={{ display: "flex", gap: 14, flexWrap: "wrap",
+                      alignItems: "center", marginTop: 10, fontSize: 13 }}>
+          <label>First day{" "}
+            <input type="date" value={draft.from} style={{ ...inputStyle,
+                     width: 160 }}
+                   onChange={(e) => setDraft({ ...draft, from: e.target.value })} />
+          </label>
+          <label>Last day{" "}
+            <input type="date" value={draft.to} min={draft.from || undefined}
+                   style={{ ...inputStyle, width: 160 }}
+                   onChange={(e) => setDraft({ ...draft, to: e.target.value })} />
+          </label>
+        </div>)}
+      {msg && <p style={{ fontSize: 13, marginTop: 10 }}>{msg}</p>}
+      <button style={{ ...buttonStyle, marginTop: 12 }} onClick={save}
+              disabled={busy}>{busy ? "Saving…" : "Save appearance"}</button>
+    </div>
+  );
+}
 
 function BrandSection({ canEdit }) {
   const [vals, setVals] = useState(null);
@@ -367,6 +490,7 @@ export default function CompanyPage({ me }) {
       </button>
     </section>
     <BankAccounts />
+    {me.role === "ADMIN" && <AppearanceSection />}
     <BrandSection canEdit={me.role === "ADMIN"} />
     </div>
   );

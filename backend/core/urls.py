@@ -249,6 +249,7 @@ urlpatterns = [
     path("company/logo", views.company_logo, name="company-logo"),
     path("company/brand/<str:kind>", views.company_brand_file, name="company-brand-file"),
     path("brand", views.brand_public, name="brand"),
+    path("appearance", views.appearance, name="appearance"),
     path("company/stamp", views.company_stamp, name="company-stamp"),
     path("admin/login-activity", views.login_activity, name="login-activity"),
     path("admin/audit-trail", views.audit_trail, name="audit-trail"),

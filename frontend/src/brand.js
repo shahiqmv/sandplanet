@@ -17,6 +17,36 @@ const VARS = {
   primary: ["--navy"], primary_deep: ["--navy-deep"], accent: ["--sky"], soft: ["--sky-soft"],
 };
 
+// The seasonal look (core/themes.py). Only the Projects app asks for it —
+// Finance and Trading keep their own, and a document never reads it. A
+// theme restates the brand's four app colours; in a season the links on
+// white take the band's colour, since a gold accent cannot be read there.
+const THEME_VARS = {
+  primary: ["--navy"], primary_deep: ["--navy-deep"], accent: ["--sky"],
+  soft: ["--sky-soft"],
+};
+let _themed = false;
+export function enableThemes() { _themed = true; }
+
+function applyTheme(theme) {
+  const root = document.documentElement;
+  if (!_themed || !theme?.colours) {
+    root.style.removeProperty("--link");
+    delete root.dataset.theme;
+    return;
+  }
+  Object.entries(THEME_VARS).forEach(([token, names]) => {
+    const v = theme.colours[token];
+    if (v) names.forEach((n) => root.style.setProperty(n, v));
+  });
+  if (theme.kind === "season") {
+    root.style.setProperty("--link", theme.colours.primary);
+  } else {
+    root.style.removeProperty("--link");
+  }
+  root.dataset.theme = theme.key;
+}
+
 let _brand = null;
 const _listeners = new Set();
 
@@ -30,6 +60,7 @@ export function applyBrand(b) {
     const v = b?.colours?.[token];
     if (v) names.forEach((n) => root.setProperty(n, v));
   });
+  applyTheme(b?.theme);
   if (b?.name) document.title = document.title.replace(/^Sand Planet/i, b.name.replace(/\b\w+/g, (w) => w[0] + w.slice(1).toLowerCase()));
   _listeners.forEach((fn) => fn(b));
 }

@@ -683,7 +683,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
                                       <a href={l.slip_url} target="_blank"
                                          rel="noreferrer">slip</a>
                                     ) : (
-                                      <label style={{ color: "var(--sky)",
+                                      <label style={{ color: "var(--link, var(--sky))",
                                         cursor: "pointer" }}>
                                         Attach slip
                                         <input type="file"
@@ -1211,7 +1211,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
                   )}
                   {needsMe && (
                     <span style={{ fontSize: 12, fontWeight: 700,
-                                   color: "var(--sky)" }}>
+                                   color: "var(--link, var(--sky))" }}>
                       {canApprove ? "needs your approval" : "ready to pay"}
                     </span>
                   )}
@@ -1411,7 +1411,7 @@ function PaidOn({ l, busy, onSave }) {
   const [on, setOn] = useState(null);       // null = not editing
   if (!l.paid_on) return null;
   const link = { border: "none", background: "none", padding: 0,
-                 cursor: "pointer", color: "var(--sky)", fontSize: 12.5,
+                 cursor: "pointer", color: "var(--link, var(--sky))", fontSize: 12.5,
                  fontFamily: "inherit" };
   if (on == null) return (
     <span style={{ fontSize: 12.5, color: "var(--muted)",

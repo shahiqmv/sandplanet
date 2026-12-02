@@ -639,7 +639,7 @@ function MeetingDetail({ id, me, onBack }) {
         {m.meeting_link && (
           <div style={{ marginTop: 6 }}>
             <a href={m.meeting_link} target="_blank" rel="noreferrer"
-              style={{ fontSize: 13, color: "var(--sky)", fontWeight: 600,
+              style={{ fontSize: 13, color: "var(--link, var(--sky))", fontWeight: 600,
                 textDecoration: "none" }}>🔗 Join online meeting</a>
           </div>)}
         {canManage && (
@@ -735,7 +735,7 @@ function MeetingDetail({ id, me, onBack }) {
             gap: 10, padding: "5px 0", borderBottom: "1px solid var(--line)",
             fontSize: 12.5 }}>
             <a href={f.url} target="_blank" rel="noreferrer"
-              style={{ color: "var(--sky)", textDecoration: "none" }}>
+              style={{ color: "var(--link, var(--sky))", textDecoration: "none" }}>
               📎 {f.file_name}</a>
             <span style={{ color: "var(--muted)", fontSize: 11 }}>
               {fmtSize(f.size_bytes)}</span>
@@ -781,7 +781,7 @@ function MeetingDetail({ id, me, onBack }) {
               </div>
             </div>
             <a href={`/api/v1/meetings/${id}/audio/${a.id}`} download
-              style={{ fontSize: 12, color: "var(--sky)",
+              style={{ fontSize: 12, color: "var(--link, var(--sky))",
                 textDecoration: "none" }}>⬇</a>
             {canManage && (
               <button onClick={() => removeAudio(a.id)} style={{ border: "none",
@@ -809,7 +809,7 @@ function MeetingDetail({ id, me, onBack }) {
               : m.minutes_status === "DRAFT" ? "draft" : "none"}</Chip>
           <a href={`/api/v1/meetings/${id}/minutes.pdf`} target="_blank"
             rel="noreferrer" style={{ marginLeft: "auto", fontSize: 12.5,
-              color: "var(--sky)", textDecoration: "none" }}>
+              color: "var(--link, var(--sky))", textDecoration: "none" }}>
             ⬇ Minutes PDF</a>
         </div>
         {canManage && (

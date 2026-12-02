@@ -31,7 +31,7 @@ export function PhotoPicker({ files, setFiles, label }) {
         {files.length > 0 && (
           <span style={{ fontSize: 12.5, color: "#5a6b78" }}>
             {files.length} photo{files.length === 1 ? "" : "s"} chosen ·{" "}
-            <button style={{ border: 0, background: "none", color: "#16527E", cursor: "pointer", padding: 0, font: "inherit" }}
+            <button style={{ border: 0, background: "none", color: "var(--navy)", cursor: "pointer", padding: 0, font: "inherit" }}
                     onClick={() => { setFiles([]); if (ref.current) ref.current.value = ""; }}>clear</button>
           </span>)}
       </div>

@@ -403,7 +403,7 @@ function AgreementView({ docRef, me, onBack }) {
         <Chip tone={SCA_TONE[s] || "info"}>{s.replace(/_/g, " ")}</Chip>
         {canPdf && <a href={`/api/v1/subcontract-agreements/${doc.ref}/pdf`}
           target="_blank" rel="noreferrer" style={{ marginLeft: "auto",
-            fontSize: 12.5, color: "var(--sky)", textDecoration: "none" }}>
+            fontSize: 12.5, color: "var(--link, var(--sky))", textDecoration: "none" }}>
           ⬇ Agreement PDF</a>}
         {canEdit && !editing && (
           <Btn variant="secondary" disabled={busy}

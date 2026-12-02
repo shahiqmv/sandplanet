@@ -1393,7 +1393,7 @@ function StageDocs({ c, canProcess, busy, run }) {
                   {d.doc.name || "Document"}</a>
               : <span style={{ color: "var(--muted)" }}>— not uploaded</span>}
             {canProcess && (
-              <label style={{ fontSize: 11, color: "var(--sky)",
+              <label style={{ fontSize: 11, color: "var(--link, var(--sky))",
                 cursor: "pointer", fontWeight: 600 }}>
                 {d.doc ? "Replace" : "Upload"}
                 <input type="file" style={{ display: "none" }}

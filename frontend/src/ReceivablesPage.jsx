@@ -783,11 +783,11 @@ function ManualInvoices({ canManual }) {
                 <td style={{ ...td, whiteSpace: "nowrap" }}>
                   {mi.can_edit && (
                     <button onClick={() => setEditing(mi)}
-                      style={{ ...linkish, color: "var(--sky)", marginLeft: 0 }}>
+                      style={{ ...linkish, color: "var(--link, var(--sky))", marginLeft: 0 }}>
                       Edit</button>)}
                   {mi.can_submit && (
                     <button onClick={() => step(mi, "submit")}
-                      style={{ ...linkish, color: "var(--sky)" }}>
+                      style={{ ...linkish, color: "var(--link, var(--sky))" }}>
                       Submit</button>)}
                   {mi.can_approve && (<>
                     <button onClick={() => approve(mi)}
@@ -798,7 +798,7 @@ function ManualInvoices({ canManual }) {
                       Return</button></>)}
                   {mi.can_pdf && <a href={`/api/v1/receivables/`
                     + `manual-invoices/${mi.id}.pdf`} target="_blank"
-                    rel="noreferrer" style={{ color: "var(--sky)",
+                    rel="noreferrer" style={{ color: "var(--link, var(--sky))",
                       fontSize: 12, marginLeft: 8 }}>
                     {owed ? "PDF" : "Draft PDF"}</a>}
                   {mi.has_attachment && <span style={{ color: "var(--muted)",
@@ -806,7 +806,7 @@ function ManualInvoices({ canManual }) {
                   {mi.can_reopen && (
                     <button onClick={() => revise(mi)}
                       title="Correct it and send it for approval again"
-                      style={{ ...linkish, color: "var(--sky)" }}>
+                      style={{ ...linkish, color: "var(--link, var(--sky))" }}>
                       Revise</button>)}
                   {mi.can_delete && (
                     <button onClick={() => remove(mi)}
@@ -830,7 +830,7 @@ function ManualInvoices({ canManual }) {
                   ) : (
                     <button onClick={() => linkClaim(mi)}
                       title="Link this invoice to the claim that will cover it"
-                      style={{ ...linkish, color: "var(--sky)" }}>
+                      style={{ ...linkish, color: "var(--link, var(--sky))" }}>
                       Link to claim</button>
                   ))}
                 </td>

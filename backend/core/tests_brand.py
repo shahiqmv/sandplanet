@@ -56,7 +56,9 @@ class BrandTests(BaseCase):
         self.assertEqual(r["colours"]["primary"], "#16527E")      # untouched → default
         # a sister company keeps no books until its features say so
         self.assertEqual(r["features"], {"trading": False, "rental": True,
-                                         "profile": True, "books": False})
+                                         "profile": True, "books": False,
+                                         # nor another company's themes
+                                         "themes": False})
         self.assertEqual([a["key"] for a in r["apps"]], ["planet", "planet-sp"])   # no trading
         # the PDF templates read the same values through the tag
         t = Template('{% load brand %}{% brand "primary_deep" %}|{% brand "accent" %}')

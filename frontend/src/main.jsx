@@ -11,9 +11,11 @@ import "@fontsource/ibm-plex-mono/500.css";
 import "@fontsource/ibm-plex-mono/600.css";
 import App from "./App.jsx";
 import ErrorBoundary from "./ErrorBoundary.jsx";
-import { PREFIX, loadBrand } from "./brand.js";
+import { PREFIX, enableThemes, loadBrand } from "./brand.js";
 import "./index.css";
 
+// The Projects app wears the seasonal theme; the other apps do not ask.
+enableThemes();
 loadBrand();
 
 ReactDOM.createRoot(document.getElementById("root")).render(

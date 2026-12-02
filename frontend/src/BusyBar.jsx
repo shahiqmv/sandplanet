@@ -64,7 +64,7 @@ export default function BusyBar() {
       <div style={{ position: "fixed", top: 10, left: "50%", zIndex: 9999,
                     transform: "translateX(-50%)",
                     maxWidth: "min(88vw, 380px)",
-                    background: "#0E3A5C", color: "#fff",
+                    background: "var(--navy-deep)", color: "#fff",
                     borderRadius: 999, padding: "5px 14px", fontSize: 12.5,
                     lineHeight: 1.35, textAlign: "center",
                     boxShadow: "0 2px 10px rgba(0,0,0,.18)",

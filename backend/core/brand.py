@@ -37,7 +37,11 @@ TEXT = {
 # "books": the Finance app and general ledger (FINANCE_BUILD_BRIEF.md). On
 # for Sand Planet; a sister company keeps its own books later, so its
 # instance switches this off in its `features` parameter.
-FEATURES = {"trading": True, "rental": False, "profile": True, "books": True}
+# "themes": the seasonal look of the Projects app (core/themes.py). Like the
+# books, a sister company's instance has it only once it says so — its
+# colours are its own, and a navy shade has no place on them.
+FEATURES = {"trading": True, "rental": False, "profile": True, "books": True,
+            "themes": True}
 
 # Sister apps offered in the header switcher: [{"key","name","url"}]. The
 # current instance's own app is added by the endpoint.
@@ -56,7 +60,9 @@ TTL = 60.0
 
 def _params():
     from .models import CompanyParameter
-    keys = ([f"brand_{k}" for k in COLOURS] + list(TEXT) + ["features", "apps"])
+    from .themes import KEYS as theme_keys
+    keys = ([f"brand_{k}" for k in COLOURS] + list(TEXT) + ["features", "apps"]
+            + list(theme_keys))
     return {p.key: p.value for p in CompanyParameter.objects.filter(key__in=keys)}
 
 
@@ -86,6 +92,8 @@ def brand(fresh=False):
         # its own books only once it says so — not by inheriting the default.
         if "books" not in raw:
             feats["books"] = False
+        if "themes" not in raw:
+            feats["themes"] = False
     apps = p.get("apps")
     if isinstance(apps, str):
         try:
@@ -95,7 +103,9 @@ def brand(fresh=False):
     if not isinstance(apps, list):
         apps = list(APPS_DEFAULT)
     apps = [a for a in apps if isinstance(a, dict) and a.get("name") and a.get("url")]
-    value = {"colours": colours, **text, "features": feats, "apps": apps}
+    from .themes import KEYS as theme_keys
+    value = {"colours": colours, **text, "features": feats, "apps": apps,
+             "theme_params": {k: p.get(k) for k in theme_keys}}
     _cache["value"], _cache["at"] = value, now
     return value
 
@@ -128,10 +138,16 @@ def public_dict(request=None):
                         "url": f"{prefix}/f/"})
     apps.insert(0, {"key": "planet", "name": f"{b['brand_name'].title()} Projects",
                     "url": f"{prefix}/"})
+    from . import themes
     return {
         "name": b["brand_name"], "tagline": b["brand_tagline"],
         "short_code": b["brand_short_code"],
         "colours": b["colours"], "features": b["features"], "apps": apps,
+        # The Projects app's seasonal look, worked out for today on every
+        # load so a season ends on its last day. The documents never read
+        # it — they take `colours` above.
+        "theme": (themes.active(b["theme_params"])
+                  if b["features"]["themes"] else None),
         "logo_url": file_url("logo"), "mark_url": file_url("mark"),
         "wordmark_white_url": file_url("wordmark_white"),
         "emblem_url": file_url("emblem"),
