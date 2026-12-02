@@ -922,6 +922,62 @@ class TenderProcessTests(GateMixin, TestCase):
                          [(1, "Preliminaries", 2, 1500.0),
                           (2, "Mechanical Works", 1, 500.0)])
 
+    def test_the_bill_on_screen_carries_the_same_summary(self):
+        """The summary above the lines is the offer's summary page: the same
+        bills, in the same order, adding up to the bill's total — and each
+        says where it starts, so the screen can take the reader there."""
+        from . import tenders as svc
+        from .models import Tender
+        r = self.client.post(f"/api/v1/tenders/{self.t['id']}/boq/items",
+                             {"rows": [
+                                 {"description": "BILL NO. 1"},
+                                 {"description": "PRELIMINARIES"},
+                                 {"section": "Preliminaries",
+                                  "description": "Site setup", "unit": "item",
+                                  "qty": "1", "unit_cost": "1",
+                                  "rate_combined": "1000"},
+                                 {"description": "SERVICES AND FACILITIES"},
+                                 {"section": "Preliminaries",
+                                  "description": "Water", "unit": "item",
+                                  "qty": "1", "unit_cost": "1",
+                                  "rate_combined": "500"},
+                                 {"description": "BILL NO. 2"},
+                                 {"section": "Mechanical Works",
+                                  "description": "Pumps", "unit": "no",
+                                  "qty": "2", "unit_cost": "1",
+                                  "rate_combined": "250"},
+                             ]}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        boq = self.client.get(f"/api/v1/tenders/{self.t['id']}/boq").data
+        self.assertEqual([(b["no"], b["name"], b["lines"], float(b["amount"]))
+                          for b in boq["bills"]],
+                         [(1, "Preliminaries", 2, 1500.0),
+                          (2, "Mechanical Works", 1, 500.0)])
+        self.assertEqual(sum(b["amount"] for b in boq["bills"]), boq["total"])
+        ctx = svc.submission_context(Tender.objects.get(pk=self.t["id"]))
+        self.assertEqual([(b["no"], b["name"], b["lines"]) for b in ctx["bills"]],
+                         [(b["no"], b["name"], b["lines"]) for b in boq["bills"]])
+        by_desc = {i["description"]: i["id"] for i in boq["items"]}
+        self.assertEqual([b["first_id"] for b in boq["bills"]],
+                         [by_desc["Site setup"], by_desc["Pumps"]])
+
+    def test_a_bill_priced_as_supply_and_install_summarises_both(self):
+        self.client.post(f"/api/v1/tenders/{self.t['id']}/boq/items",
+                         {"rows": [
+                             {"description": "Roofing"},
+                             {"description": "Sheets", "unit": "m2",
+                              "qty": "10", "rate_supply": "30",
+                              "rate_install": "12"},
+                             {"description": "Ridge", "unit": "m",
+                              "qty": "5", "rate_supply": "8",
+                              "rate_install": "4"},
+                         ]}, format="json")
+        boq = self.client.get(f"/api/v1/tenders/{self.t['id']}/boq").data
+        (b,) = boq["bills"]
+        self.assertEqual((b["name"], float(b["amount_supply"]),
+                          float(b["amount_install"]), float(b["amount"])),
+                         ("Roofing", 340.0, 140.0, 480.0))
+
     def test_a_new_tender_starts_with_the_usual_terms(self):
         """Blank boxes on every tender is retyping by another name."""
         from .models import Tender

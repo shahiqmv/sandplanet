@@ -69,7 +69,7 @@ def _boq_payload(project):
         return {"exists": False, "currency": "USD", "is_locked": False,
                 "split_rates": False, "mode": "CONVENTIONAL", "total": 0,
                 "total_supply": 0, "total_install": 0, "contract_value": 0,
-                "items": [], "categories": []}
+                "items": [], "bills": [], "categories": []}
     # One items fetch for all three totals (the model properties each re-query
     # and iterate — 4 full scans of a 1,500-line BOQ made this endpoint slow,
     # 2026-08-11). Unit mode skips the flat list entirely: the screen reads
@@ -92,6 +92,8 @@ def _boq_payload(project):
                                  Decimal("0")),
             "items": BoqItemSerializer(items, many=True).data,
             **commercial.cost_summary(items),
+            # the bills and their totals, for the summary above the lines
+            "bills": commercial.bill_summary(items),
             "categories": []}
     # conventional contract value = the items total; unit mode overrides below
     data["contract_value"] = data["total"]

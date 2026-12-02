@@ -358,6 +358,7 @@ export default function BoqPanel({ projectId, project, me, base }) {
           onChanged={setBoq} />
       ) : (
         <>
+          <BillSummary boq={boq} />
           <BoqTable boq={boq} working={onTender}
                     onWork={canEdit || onTender ? setWorkItem : null} />
           {workItem && (
@@ -676,6 +677,84 @@ function BoqUnitReview({ projectId, draft, currency, onDone }) {
   );
 }
 
+// The bills and what each comes to, above the lines. A long bill showed one
+// grand total at the foot of several hundred lines, and nothing to say where
+// the money sits (owner 2026-12-02). Grouped by the server the same way the
+// offer's summary page prints, so screen and print agree. A bill's name takes
+// the reader to where it starts. Nothing to summarise in a bill of one.
+function BillSummary({ boq }) {
+  const bills = boq.bills || [];
+  if (bills.length < 2) return null;
+  const split = boq.split_rates;
+  const total = Number(boq.total) || 0;
+  const money = (v) => (Number(v) ? fmt(v) : "—");
+  const go = (id) => document.getElementById(`boq-line-${id}`)
+    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  const num = { ...td, textAlign: "right", whiteSpace: "nowrap",
+                fontVariantNumeric: "tabular-nums" };
+  const foot = { ...num, fontWeight: 700, borderTop: "2px solid var(--line)",
+                 position: "sticky", bottom: 0, background: "#fff" };
+  return (
+    <div style={{ margin: "4px 0 16px", border: "1px solid var(--line)",
+                  borderRadius: 10, overflow: "hidden" }}>
+      <div style={{ padding: "8px 12px", fontSize: 12, fontWeight: 700,
+                    letterSpacing: ".04em", textTransform: "uppercase",
+                    color: "var(--navy)", background: "#f4f7fa" }}>
+        Summary · {bills.length} bills
+      </div>
+      <div style={{ maxHeight: 420, overflow: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse",
+                        fontSize: 12.5 }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, width: 40 }}>No</th>
+              <th style={th}>Bill</th>
+              <th style={{ ...th, textAlign: "right", width: 60 }}>Lines</th>
+              {split && <th style={{ ...th, textAlign: "right", width: 130 }}>
+                Material</th>}
+              {split && <th style={{ ...th, textAlign: "right", width: 130 }}>
+                Labour</th>}
+              <th style={{ ...th, textAlign: "right", width: 140 }}>
+                Amount ({boq.currency})</th>
+              <th style={{ ...th, textAlign: "right", width: 64 }}>Share</th>
+            </tr>
+          </thead>
+          <tbody>
+            {bills.map((b) => (
+              <tr key={b.no}>
+                <td style={td}>{b.no}</td>
+                <td style={td}>
+                  <a href="#" title="Go to this bill"
+                     onClick={(e) => { e.preventDefault(); go(b.first_id); }}
+                     style={{ color: "var(--link, var(--sky))",
+                              textDecoration: "none", fontWeight: 600 }}>
+                    {b.name}</a></td>
+                <td style={{ ...num, color: "var(--muted)" }}>{b.lines}</td>
+                {split && <td style={num}>{money(b.amount_supply)}</td>}
+                {split && <td style={num}>{money(b.amount_install)}</td>}
+                <td style={{ ...num, fontWeight: 600 }}>{money(b.amount)}</td>
+                <td style={{ ...num, color: "var(--muted)" }}>
+                  {total > 0 && Number(b.amount)
+                    ? `${(Number(b.amount) / total * 100).toFixed(1)}%` : "—"}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td style={{ ...foot, textAlign: "left" }} colSpan={3}>Total</td>
+              {split && <td style={foot}>{fmt(boq.total_supply)}</td>}
+              {split && <td style={foot}>{fmt(boq.total_install)}</td>}
+              <td style={foot}>{fmt(boq.total)}</td>
+              <td style={foot} />
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 function BoqTable({ boq, working, onWork }) {
   const split = boq.split_rates;
   return (
@@ -719,7 +798,7 @@ function BoqTable({ boq, working, onWork }) {
                   || it.section}</td>
             </tr>
           ) : it.is_discount ? (
-            <tr key={it.id}>
+            <tr key={it.id} id={`boq-line-${it.id}`}>
               <td style={td}>{it.item_code}</td>
               <td style={{ ...td, whiteSpace: "pre-wrap" }}>{it.description}
                 <span style={{ marginLeft: 6, fontSize: 10, color: "#8a1f2f",
@@ -732,7 +811,7 @@ function BoqTable({ boq, working, onWork }) {
             </tr>
           ) : it.price_note ? (
             // No price of its own: the line is answered where the money goes.
-            <tr key={it.id}>
+            <tr key={it.id} id={`boq-line-${it.id}`}>
               <td style={td}>{it.item_code}</td>
               <td style={{ ...td, whiteSpace: "pre-wrap" }}>{it.description}</td>
               <td style={td}>{it.unit}</td>
@@ -745,7 +824,7 @@ function BoqTable({ boq, working, onWork }) {
               {working && <td style={td} />}
             </tr>
           ) : (
-            <tr key={it.id}>
+            <tr key={it.id} id={`boq-line-${it.id}`}>
               <td style={td}>{it.item_code}</td>
               <td style={{ ...td, whiteSpace: "pre-wrap" }}>{it.description}</td>
               <td style={td}>{it.unit}</td>

@@ -202,6 +202,45 @@ def _write_items(boq, items):
         BoqItem.objects.bulk_create(fresh)
 
 
+def bill_groups(items):
+    """A BOQ's lines gathered into its bills, in order: [(name, [lines])].
+
+    Every priced row carries its bill in `section`, so the section is what
+    groups them; headings inside a bill are trades, not bills. Only where the
+    rows carry no section at all does the last heading stand in for the bill
+    name, which is how a hand-typed BOQ of one heading per bill reads (owner
+    2026-09-09). One rule, here, for the offer's summary page and for the
+    summary on screen, so the two can never group a bill differently.
+    """
+    groups, heading = [], ""
+    for it in items:
+        if it.is_heading:
+            heading = (it.section or it.description or "").strip()
+            continue
+        name = (it.section or "").strip() or heading or "Works"
+        if not groups or groups[-1][0] != name:
+            groups.append((name, []))
+        groups[-1][1].append(it)
+    return groups
+
+
+def bill_summary(items):
+    """Each bill's total, for the summary above the bill on screen (owner
+    2026-12-02): a long BOQ showed one grand total at the foot of several
+    hundred lines and nothing to say where the money sits. In the bill's own
+    currency, as its lines read. `first_id` is where the bill starts, so the
+    screen can take the reader to it."""
+    zero = Decimal("0")
+    return [{"no": no, "name": name, "lines": len(lines),
+             "first_id": lines[0].id,
+             "amount": sum((i.amount or zero for i in lines), zero),
+             "amount_supply": sum((i.amount_supply or zero for i in lines),
+                                  zero),
+             "amount_install": sum((i.amount_install or zero for i in lines),
+                                   zero)}
+            for no, (name, lines) in enumerate(bill_groups(items), 1)]
+
+
 def cost_summary(items):
     """The estimate the bill carries: qty × unit cost over the lines that
     have one, and how many priced lines do. Coverage is what tells an

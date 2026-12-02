@@ -1088,27 +1088,22 @@ def _bills(boq, rate=None):
     """
     if boq is None:
         return [], Decimal("0")
+    from .commercial import bill_groups
     rows, total = [], Decimal("0")
-    current, heading = None, ""
-    for it in boq.items.all().order_by("sort_order", "id"):
-        if it.is_heading:
-            heading = (it.section or it.description or "").strip()
-            continue
-        # `rate` set = an MVR offer priced in USD: the amounts are rufiyaa
-        # and each bill carries its dollar total beside it.
-        money = line_money(it, rate) if rate is not None else None
-        amount = (money["amount"] if money else it.amount) or Decimal("0")
-        total += amount
-        name = (it.section or "").strip() or heading or "Works"
-        if current is None or current["name"] != name:
-            current = {"no": len(rows) + 1, "name": name,
-                       "amount": Decimal("0"), "amount_usd": Decimal("0"),
-                       "lines": 0}
-            rows.append(current)
-        current["amount"] += amount
-        current["amount_usd"] += (money["amount_usd"] if money
-                                  else Decimal("0")) or Decimal("0")
-        current["lines"] += 1
+    groups = bill_groups(boq.items.all().order_by("sort_order", "id"))
+    for no, (name, lines) in enumerate(groups, 1):
+        current = {"no": no, "name": name, "amount": Decimal("0"),
+                   "amount_usd": Decimal("0"), "lines": len(lines)}
+        rows.append(current)
+        for it in lines:
+            # `rate` set = an MVR offer priced in USD: the amounts are
+            # rufiyaa and each bill carries its dollar total beside it.
+            money = line_money(it, rate) if rate is not None else None
+            amount = (money["amount"] if money else it.amount) or Decimal("0")
+            total += amount
+            current["amount"] += amount
+            current["amount_usd"] += (money["amount_usd"] if money
+                                      else Decimal("0")) or Decimal("0")
     return rows, total
 
 
