@@ -653,6 +653,9 @@ urlpatterns = [
          commercial.variation_employer_copy, name="variation-employer-copy"),
     path("variations/<int:pk>", commercial.variation_delete,
          name="variation-delete"),
+    # The Commercial desk: every project's position and every claim
+    path("commercial/overview", commercial.commercial_overview,
+         name="commercial-overview"),
     # Progress claims (interim payment applications / IPCs)
     path("projects/<int:pid>/claims", commercial.claim_list,
          name="claim-list"),

@@ -1,0 +1,436 @@
+import { Fragment, useEffect, useMemo, useState } from "react";
+import { api } from "./api.js";
+import { Chip, Eyebrow, Stat, StatusChip, card, ghostButton, inputStyle, td, th }
+  from "./ui.jsx";
+
+// The Commercial desk (owner 2026-12-02). The QS team's work was spread over
+// the menu, and a claim was reached only by way of Sites → the site → the
+// project → Commercial. This is their own home: every project's commercial
+// position on one row, and every claim on every project in one register.
+//
+// It reads; the work is done where it always was. A row opens the project on
+// the tab asked for, and a claim opens as that claim.
+
+const money = (v) => Number(v || 0).toLocaleString("en-US",
+  { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const whole = (v) => Number(v || 0).toLocaleString("en-US",
+  { maximumFractionDigits: 0 });
+const day = (v) => v ? new Date(`${String(v).slice(0, 10)}T00:00:00`)
+  .toLocaleDateString("en-GB", { day: "2-digit", month: "short",
+                                 year: "numeric" }) : "—";
+
+const CLAIM_TONE = { DRAFT: "info", SUBMITTED: "warn", CERTIFIED: "ok",
+                     PAID: "ok", REJECTED: "alert" };
+// what each state is waiting on, in the QS's words
+const CLAIM_LABEL = { DRAFT: "Draft", SUBMITTED: "With the Director",
+                      CERTIFIED: "Certified, unpaid", PAID: "Paid",
+                      REJECTED: "Rejected" };
+const TYPE_LABEL = { ADVANCE: "Advance", INTERIM: "Interim",
+                     RELEASE: "Retention release", FINAL: "Final account" };
+const OPEN = ["DRAFT", "SUBMITTED", "CERTIFIED"];
+
+const SCOPE_KEY = "planet:commercial-scope";
+function readScope() {
+  try { return localStorage.getItem(SCOPE_KEY) || "mine"; }
+  catch { return "mine"; }
+}
+
+const pill = (on) => ({
+  padding: "5px 12px", borderRadius: 999, fontSize: 12.5, cursor: "pointer",
+  fontFamily: "inherit", fontWeight: on ? 700 : 500,
+  border: `1px solid ${on ? "var(--navy)" : "var(--line)"}`,
+  background: on ? "var(--navy)" : "transparent",
+  color: on ? "#fff" : "var(--muted)" });
+
+// Opening a claim leaves this page and Back returns to it. What was loaded
+// and how it was filtered is kept for the return, so the register comes
+// back where it was left — and is then read again, for the claim just
+// worked on.
+const kept = { scope: null, data: null, status: "open", projectId: "",
+               q: "", closed: false };
+
+export default function CommercialPage({ view, onGo, onOpenProject }) {
+  const [scope, setScope] = useState(readScope);
+  const [data, setData] = useState(
+    kept.scope === scope ? kept.data : null);
+  const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
+  // the register's filters live here so a figure on the home page can set
+  // them on its way to the register
+  const [status, setStatus] = useState(kept.status);
+  const [projectId, setProjectId] = useState(kept.projectId);
+  const [q, setQ] = useState(kept.q);
+  const [closed, setClosed] = useState(kept.closed);
+  Object.assign(kept, { status, projectId, q, closed });
+
+  useEffect(() => {
+    let stale = false;
+    setBusy(true); setError(null);
+    api(`/commercial/overview?scope=${scope}`)
+      .then((d) => { if (!stale) { setData(d);
+                                   Object.assign(kept, { scope, data: d }); } })
+      .catch((e) => { if (!stale) setError(e.message); })
+      .finally(() => { if (!stale) setBusy(false); });
+    return () => { stale = true; };
+  }, [scope]);
+
+  function pick(s) {
+    setScope(s);
+    try { localStorage.setItem(SCOPE_KEY, s); } catch { /* private window */ }
+  }
+
+  if (error && !data) return <section style={card}>{error}</section>;
+  if (!data) {
+    return <section style={{ ...card, color: "var(--muted)" }}>
+      Valuing the claims…</section>;
+  }
+
+  const switcher = data.can_scope && (
+    <span style={{ display: "inline-flex", gap: 6, alignItems: "center" }}>
+      <button style={pill(data.scope === "mine")}
+              onClick={() => pick("mine")}>My projects · {data.mine}</button>
+      <button style={pill(data.scope === "all")}
+              onClick={() => pick("all")}>All projects</button>
+      {busy && <span style={{ fontSize: 12, color: "var(--muted)" }}>
+        loading…</span>}
+    </span>);
+
+  const toClaims = (s) => { setStatus(s); setProjectId(""); setQ("");
+                            onGo("claims-register"); };
+
+  return view === "claims"
+    ? <ClaimsRegister data={data} switcher={switcher} busy={busy}
+        status={status} setStatus={setStatus} projectId={projectId}
+        setProjectId={setProjectId} q={q} setQ={setQ}
+        onOpenProject={onOpenProject} />
+    : <Home data={data} switcher={switcher} busy={busy} q={q} setQ={setQ}
+        closed={closed} setClosed={setClosed} toClaims={toClaims}
+        onOpenProject={onOpenProject} />;
+}
+
+function Home({ data, switcher, busy, q, setQ, closed, setClosed, toClaims,
+                onOpenProject }) {
+  const term = q.trim().toLowerCase();
+  const nClosed = data.projects.filter((p) => p.status === "CLOSED").length;
+  // Site by site (owner 2026-12-02): a QS thinks of a job as the resort it
+  // is at. Within a site the projects with a claim to act on lead, then
+  // those being claimed, then the rest.
+  const weight = (p) => (OPEN.some((s) => p.open[s]) ? 0 : p.claims ? 1 : 2);
+  const rows = data.projects.filter((p) =>
+    (closed || p.status !== "CLOSED")
+    && (!term || `${p.code} ${p.title} ${p.site_code} ${p.site_name} ${p.qs || ""}`
+      .toLowerCase().includes(term)));
+  const sites = [];
+  rows.forEach((p, i) => {
+    let g = sites.find((x) => x.code === p.site_code);
+    if (!g) sites.push(g = { code: p.site_code, name: p.site_name, rows: [] });
+    g.rows.push([weight(p), i, p]);
+  });
+  sites.sort((a, b) => a.code.localeCompare(b.code));
+  sites.forEach((g) => {
+    g.rows = g.rows.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      .map((x) => x[2]);
+    g.open = g.rows.reduce((n, p) =>
+      n + OPEN.reduce((m, st) => m + (p.open[st] || 0), 0), 0);
+  });
+  const live = data.projects.filter((p) => p.status !== "CLOSED").length;
+  const c = data.counts;
+  const link = { cursor: "pointer" };
+
+  return (
+    <>
+      <Eyebrow meta={data.scope === "mine" ? "my projects" : "all projects"}>
+        Commercial</Eyebrow>
+      <section style={{ ...card, display: "flex", gap: 18, flexWrap: "wrap" }}>
+        <Stat label="Projects" value={live} tone="info"
+              context={data.scope === "mine" ? "where you are the QS"
+                                             : "not closed"} />
+        <div style={{ flex: 1, minWidth: 130, ...link }}
+             title="Open the claims register on these"
+             onClick={() => toClaims("DRAFT")}>
+          <Stat label="Claims in draft" value={c.DRAFT || 0}
+                tone={c.DRAFT ? "warn" : "ok"}
+                context={c.DRAFT ? "to finish and submit" : "none"} /></div>
+        <div style={{ flex: 1, minWidth: 130, ...link }}
+             title="Open the claims register on these"
+             onClick={() => toClaims("SUBMITTED")}>
+          <Stat label="With the Director" value={c.SUBMITTED || 0}
+                tone={c.SUBMITTED ? "warn" : "ok"}
+                context={c.SUBMITTED ? "awaiting clearance" : "none"} /></div>
+        <div style={{ flex: 1, minWidth: 130, ...link }}
+             title="Open the claims register on these"
+             onClick={() => toClaims("CERTIFIED")}>
+          <Stat label="Certified, unpaid" value={c.CERTIFIED || 0}
+                tone={c.CERTIFIED ? "warn" : "ok"}
+                context={c.CERTIFIED ? "with the client to pay" : "none"} />
+        </div>
+      </section>
+
+      <section style={card}>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap",
+                      alignItems: "center", marginBottom: 10 }}>
+          <input value={q} onChange={(e) => setQ(e.target.value)}
+                 placeholder="Find a project, site or QS"
+                 aria-label="Find a project"
+                 style={{ ...inputStyle, flex: "1 1 220px", maxWidth: 320 }} />
+          {switcher}
+          {nClosed > 0 && (
+            <label style={{ fontSize: 12.5, color: "var(--muted)",
+                            marginLeft: "auto", cursor: "pointer" }}>
+              <input type="checkbox" checked={closed}
+                     onChange={(e) => setClosed(e.target.checked)} />{" "}
+              show {nClosed} closed</label>)}
+        </div>
+        <div style={{ overflowX: "auto", opacity: busy ? 0.6 : 1 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr>
+              <th style={th}>Project</th>
+              <th style={th}>QS</th>
+              <th style={{ ...th, textAlign: "right" }}>Contract</th>
+              <th style={{ ...th, textAlign: "right" }}>Certified</th>
+              <th style={{ ...th, textAlign: "right" }}>Outstanding</th>
+              <th style={th}>Last claim</th>
+              <th style={th}>Open</th>
+              <th style={th} />
+            </tr></thead>
+            <tbody>
+              {sites.map((g) => (
+                <Fragment key={g.code}>
+                <tr>
+                  <td colSpan={8}
+                      style={{ ...td, background: "var(--sky-soft,#eef4f9)",
+                               fontWeight: 700, fontSize: 12.5,
+                               color: "var(--navy)",
+                               borderTop: "2px solid var(--sp-border,#d8e1e8)" }}>
+                    {g.code}
+                    <span style={{ fontWeight: 500 }}> — {g.name}</span>
+                    <span style={{ fontWeight: 400, color: "var(--muted)",
+                                   marginLeft: 10, fontSize: 12 }}>
+                      {g.rows.length} project{g.rows.length === 1 ? "" : "s"}
+                      {g.open > 0 && ` · ${g.open} open claim${
+                        g.open === 1 ? "" : "s"}`}</span>
+                  </td>
+                </tr>
+                {g.rows.map((p) => (
+                <tr key={p.id}>
+                  <td style={{ ...td, maxWidth: 300, cursor: "pointer" }}
+                      title="Open the project's claims"
+                      onClick={() => onOpenProject(p.id, "claims")}>
+                    <div style={{ fontWeight: 600, color: "var(--navy)" }}>
+                      {p.code}
+                      {p.status !== "ACTIVE" && (
+                        <span style={{ marginLeft: 6 }}>
+                          <StatusChip status={p.status} /></span>)}
+                    </div>
+                    <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                      {p.title}</div>
+                  </td>
+                  <td style={{ ...td, fontSize: 12.5 }}>
+                    {p.qs || <span style={{ color: "var(--faint)" }}>—</span>}
+                  </td>
+                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap",
+                               fontVariantNumeric: "tabular-nums" }}>
+                    {Number(p.contract_revised)
+                      ? <>{p.currency} {whole(p.contract_revised)}</>
+                      : <span style={{ color: "var(--faint)" }}>no value</span>}
+                    {Number(p.contract_revised) !== Number(p.contract_original)
+                      && Number(p.contract_original) > 0 && (
+                      <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                        was {whole(p.contract_original)}</div>)}
+                  </td>
+                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap",
+                               fontVariantNumeric: "tabular-nums" }}>
+                    {Number(p.certified) ? whole(p.certified) : "—"}
+                    {Number(p.certified) > 0 && (
+                      <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                        {Number(p.pct_complete).toFixed(1)}%</div>)}
+                  </td>
+                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap",
+                               fontVariantNumeric: "tabular-nums",
+                               fontWeight: Number(p.outstanding) > 0.005
+                                 ? 700 : 400,
+                               color: Number(p.outstanding) > 0.005
+                                 ? "var(--red-fg)" : "inherit" }}>
+                    {Math.abs(Number(p.outstanding)) > 0.005
+                      ? money(p.outstanding) : "—"}
+                  </td>
+                  <td style={{ ...td, whiteSpace: "nowrap" }}>
+                    {p.last_claim ? (
+                      <a href="#" style={{ color: "var(--navy)",
+                                           fontWeight: 600 }}
+                         onClick={(e) => { e.preventDefault();
+                           onOpenProject(p.id, "claims", p.last_claim.id); }}>
+                        {p.last_claim.ref}</a>
+                    ) : <span style={{ color: "var(--faint)" }}>
+                      {p.has_boq ? "none yet" : "no BOQ"}</span>}
+                    {p.last_claim && (
+                      <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                        {CLAIM_LABEL[p.last_claim.status]
+                          || p.last_claim.status}
+                        {p.last_claim.work_done_upto
+                          ? ` · to ${day(p.last_claim.work_done_upto)}` : ""}
+                      </div>)}
+                  </td>
+                  <td style={td}>
+                    <span style={{ display: "inline-flex", gap: 4,
+                                   flexWrap: "wrap" }}>
+                      {OPEN.filter((s) => p.open[s]).map((s) => (
+                        <Chip key={s} tone={CLAIM_TONE[s]}>
+                          {p.open[s]} {CLAIM_LABEL[s].toLowerCase()}</Chip>))}
+                    </span>
+                  </td>
+                  <td style={{ ...td, whiteSpace: "nowrap", textAlign: "right" }}>
+                    {[["claims", "Claims"], ["boq", "BOQ"],
+                      ["variations", "Variations"]].map(([tab, label]) => (
+                      <button key={tab} style={{ ...ghostButton, fontSize: 12,
+                                                 padding: "2px 9px",
+                                                 marginLeft: 4 }}
+                              onClick={() => onOpenProject(p.id, tab)}>
+                        {label}</button>))}
+                  </td>
+                </tr>))}
+                </Fragment>))}
+              {rows.length === 0 && (
+                <tr><td colSpan={8} style={{ ...td, color: "var(--muted)" }}>
+                  {term ? `No project matches "${q.trim()}".`
+                        : "No projects."}</td></tr>)}
+            </tbody>
+          </table>
+        </div>
+        <p style={{ fontSize: 11.5, color: "var(--muted)", margin: "8px 0 0" }}>
+          Contract is the revised sum with approved variations; Certified is
+          the work certified to date before GST; Outstanding is what has
+          been billed on certified claims and not yet received.
+        </p>
+      </section>
+    </>
+  );
+}
+
+function ClaimsRegister({ data, switcher, busy, status, setStatus, projectId,
+                          setProjectId, q, setQ, onOpenProject }) {
+  const term = q.trim().toLowerCase();
+  const wanted = (c) => status === "all" ? true
+    : status === "open" ? OPEN.includes(c.status) : c.status === status;
+  const scoped = data.claims.filter((c) =>
+    (!projectId || String(c.project_id) === String(projectId))
+    && (!term || [c.ref, c.invoice_no, c.project_code, c.project_title,
+                  c.site_code, c.variation_ref].filter(Boolean).join(" ")
+      .toLowerCase().includes(term)));
+  const rows = scoped.filter(wanted);
+  const n = (s) => scoped.filter((c) => s === "all" ? true
+    : s === "open" ? OPEN.includes(c.status) : c.status === s).length;
+  const projects = useMemo(() => data.projects.filter((p) => p.claims > 0),
+                           [data]);
+  // the newest work first: open claims lead, then by the day they run to
+  const sorted = useMemo(() => [...rows].sort((a, b) =>
+    (OPEN.includes(b.status) - OPEN.includes(a.status))
+    || String(b.work_done_upto || b.certified_at || "")
+      .localeCompare(String(a.work_done_upto || a.certified_at || ""))
+    || b.id - a.id), [rows]);
+  const totals = {};
+  rows.forEach((c) => { totals[c.currency] = (totals[c.currency] || 0)
+    + Number(c.total || 0); });
+
+  return (
+    <>
+      <Eyebrow meta={data.scope === "mine" ? "my projects" : "all projects"}>
+        Claims</Eyebrow>
+      <section style={card}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap",
+                      alignItems: "center", marginBottom: 8 }}>
+          {[["open", "Open"], ["DRAFT", "Draft"],
+            ["SUBMITTED", "With the Director"],
+            ["CERTIFIED", "Certified, unpaid"], ["PAID", "Paid"],
+            ["all", "All"]].map(([k, label]) => (
+            <button key={k} style={pill(status === k)}
+                    onClick={() => setStatus(k)}>
+              {label} · {n(k)}</button>))}
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap",
+                      alignItems: "center", marginBottom: 10 }}>
+          <input value={q} onChange={(e) => setQ(e.target.value)}
+                 placeholder="Claim, invoice number, project or site"
+                 aria-label="Find a claim"
+                 style={{ ...inputStyle, flex: "1 1 220px", maxWidth: 320 }} />
+          <select value={projectId} aria-label="Project"
+                  onChange={(e) => setProjectId(e.target.value)}
+                  style={{ ...inputStyle, width: "auto", maxWidth: 280 }}>
+            <option value="">Every project</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.code} · {p.site_code}</option>))}
+          </select>
+          {switcher}
+        </div>
+        <div style={{ overflowX: "auto", opacity: busy ? 0.6 : 1 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr>
+              <th style={th}>Project</th>
+              <th style={th}>Claim</th>
+              <th style={th}>Work up to</th>
+              <th style={th}>Status</th>
+              <th style={{ ...th, textAlign: "right" }}>Net due</th>
+              <th style={{ ...th, textAlign: "right" }}>GST</th>
+              <th style={{ ...th, textAlign: "right" }}>Total</th>
+              <th style={th}>Invoice</th>
+            </tr></thead>
+            <tbody>
+              {sorted.map((c) => (
+                <tr key={c.id} style={{ cursor: "pointer" }}
+                    title="Open this claim"
+                    onClick={() => onOpenProject(c.project_id, "claims", c.id)}>
+                  <td style={{ ...td, maxWidth: 260 }}>
+                    <span style={{ fontWeight: 600, color: "var(--navy)" }}>
+                      {c.project_code}</span>
+                    <span style={{ color: "var(--muted)", fontSize: 12 }}>
+                      {" "}· {c.site_code}</span>
+                  </td>
+                  <td style={{ ...td, whiteSpace: "nowrap" }}>
+                    <span style={{ fontWeight: 600 }}>{c.ref}</span>
+                    <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                      {TYPE_LABEL[c.claim_type] || c.claim_type}
+                      {c.variation_ref ? ` · ${c.variation_ref}` : ""}</div>
+                  </td>
+                  <td style={{ ...td, whiteSpace: "nowrap" }}>
+                    {day(c.work_done_upto)}</td>
+                  <td style={{ ...td, whiteSpace: "nowrap" }}>
+                    <Chip tone={CLAIM_TONE[c.status] || "info"}>
+                      {CLAIM_LABEL[c.status] || c.status}</Chip>
+                    {c.certified_at && (
+                      <div style={{ fontSize: 11.5, color: "var(--muted)",
+                                    marginTop: 2 }}>
+                        certified {day(c.certified_at)}</div>)}
+                  </td>
+                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap",
+                               fontVariantNumeric: "tabular-nums" }}>
+                    {money(c.net_due)}</td>
+                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap",
+                               fontVariantNumeric: "tabular-nums",
+                               color: "var(--muted)" }}>{money(c.gst)}</td>
+                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap",
+                               fontVariantNumeric: "tabular-nums",
+                               fontWeight: 700 }}>
+                    {c.currency} {money(c.total)}</td>
+                  <td style={{ ...td, whiteSpace: "nowrap", fontSize: 12.5 }}>
+                    {c.invoice_no || "—"}</td>
+                </tr>))}
+              {sorted.length === 0 && (
+                <tr><td colSpan={8} style={{ ...td, color: "var(--muted)" }}>
+                  No claims {status === "open" ? "open"
+                    : status === "all" ? "" : `"${CLAIM_LABEL[status]}"`}
+                  {term || projectId ? " match this." : "."}</td></tr>)}
+            </tbody>
+          </table>
+        </div>
+        {sorted.length > 0 && (
+          <p style={{ fontSize: 12, color: "var(--muted)", margin: "8px 0 0" }}>
+            {sorted.length} claim{sorted.length === 1 ? "" : "s"} ·{" "}
+            {Object.entries(totals).map(([ccy, v]) =>
+              `${ccy} ${money(v)}`).join(" + ")} incl. GST. Open claims
+            first, then the latest.
+          </p>)}
+      </section>
+    </>
+  );
+}

@@ -748,6 +748,17 @@ def _get_claim(request, pk):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+def commercial_overview(request):
+    """The Commercial home and the all-projects claims register."""
+    from . import commercial_desk
+    if not commercial_desk.can_use(request.user):
+        return Response({"detail": "Not permitted."}, status=403)
+    scope = "mine" if request.query_params.get("scope") == "mine" else "all"
+    return Response(commercial_desk.overview(request.user, scope))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
 def claim_list(request, pid):
     p, err = _get_project(request, pid)
     if err:

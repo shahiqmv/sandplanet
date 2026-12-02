@@ -92,6 +92,10 @@ const ICON_PATHS = {
     <circle cx="5.5" cy="18.5" r="2.5" /><circle cx="18.5" cy="18.5" r="2.5" /></>,
   card: <><rect x="1" y="4" width="22" height="16" rx="2" ry="2" />
     <line x1="1" y1="10" x2="23" y2="10" /></>,
+  // Commercial: a contract — a sheet with its corner turned and lines on it.
+  contract: <><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+    <polyline points="14 2 14 8 20 8" /><line x1="8" y1="13" x2="16" y2="13" />
+    <line x1="8" y1="17" x2="16" y2="17" /></>,
 };
 // The sister-app switcher (MARINE_BUILD_BRIEF.md §2): Projects, Trading and
 // any sister company the Company page lists, from /api/v1/brand. `current`

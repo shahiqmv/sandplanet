@@ -59,6 +59,7 @@ import FinanceDashboard from "./FinanceDashboard.jsx";
 import CostHeadsPage from "./CostHeadsPage.jsx";
 import FleetPage from "./FleetPage.jsx";
 import ErrorBoundary from "./ErrorBoundary.jsx";
+import CommercialPage from "./CommercialPage.jsx";
 import TendersPage from "./TendersPage.jsx";
 import ReceivablesPage from "./ReceivablesPage.jsx";
 import PmrRegister from "./PmrRegister.jsx";
@@ -106,6 +107,11 @@ const IMPORT_CHAIN = ["HO_PURCHASING", "DIRECTOR", "FINANCE", "ADMIN", "QS",
 // gates its own buttons, and the backend gates the writes. Deliberately NOT
 // widened: Users / Settings / Login & Audit and the master-data editors
 // (item + worker categories, OT rates), which are Admin's configuration.
+// The commercial side: those who value, claim and price, and those who
+// sign what comes of it. The accountant is a Finance user with that access
+// added; a PM reads their own sites (the server draws that line).
+const COMMERCIAL = ["QS", "DIRECTOR", "ADMIN", "SIGNATORY", "PM",
+                    "ACCOUNTANT"];
 const NAV_GROUPS = [
   // Not everything in the queue is an approval (DMA issues, MRs to
   // action, payments) — "My Tasks", not "Approvals" (owner, 2026-07-08)
@@ -143,18 +149,27 @@ const NAV_GROUPS = [
            ["contract", "Contract & time",
             ["PM", "DIRECTOR", "ADMIN", "QS", "SIGNATORY", "PA",
              "SITE_ENGINEER", "SITE_ADMIN"]],
+           // The all-sites gang register, for the people who do not work
+           // from one site's dashboard (owner 2026-09-12).
+           ["subcontractors", "Subcontractors",
+            ["PM", "DIRECTOR", "ADMIN", "SIGNATORY", "FINANCE", "QS"]],
+           ["live-feeds", "Live Feeds", null]] },
+  // The QS team's own place (owner 2026-12-02). Their work was spread over
+  // the menu — tenders under Sites, a claim only by way of Sites → the site
+  // → the project → Commercial — with no list of claims across projects.
+  // Every page names its roles: Finance is in the group ONLY for Tenders &
+  // Offers, which it could already read where the page used to sit.
+  { key: "commercialGrp", label: "Commercial",
+    roles: [...COMMERCIAL, "FINANCE"],
+    subs: [["commercial", "Commercial Home", COMMERCIAL],
+           ["claims-register", "Claims", COMMERCIAL],
            // Offers, before there is a project to put them on. A site PM
            // sees their own site's enquiries — they walked the job (owner
            // 2026-09-08).
            // Finance and the signatory read them; neither prices one
            // (owner 2026-09-30).
            ["tenders", "Tenders & Offers",
-            ["QS", "DIRECTOR", "ADMIN", "SIGNATORY", "PM", "FINANCE"]],
-           // The all-sites gang register, for the people who do not work
-           // from one site's dashboard (owner 2026-09-12).
-           ["subcontractors", "Subcontractors",
-            ["PM", "DIRECTOR", "ADMIN", "SIGNATORY", "FINANCE", "QS"]],
-           ["live-feeds", "Live Feeds", null]] },
+            ["QS", "DIRECTOR", "ADMIN", "SIGNATORY", "PM", "FINANCE"]]] },
   { key: "procurement", label: "Procurement",
     // PM is here ONLY for the Procurement Schedule, which used to be its own
     // "Planning" tab. Every page below therefore names its roles explicitly —
@@ -289,7 +304,7 @@ function landingPage(me) {
   if (me.role === "SIGNATORY") return "vouchers";
   if (APPROVERS.includes(me.role)) return "approvals";
   if (me.role === "HO_HR") return "hr";
-  if (me.role === "QS") return "portfolio";
+  if (me.role === "QS") return "commercial";
   if (me.role === "MARKETING") return "profile";
   if (me.role === "PA") return "meetings";   // her main workspace
   return "sites";
@@ -1050,7 +1065,9 @@ export default function App() {
                          // (owner 2026-09-09).
                          : (docView?.mode === "project"
                             || (!docView && hoPage === "procurement-schedule")
-                            || (!docView && hoPage === "tenders"))
+                            || (!docView && hoPage === "tenders")
+                            || (!docView && ["commercial", "claims-register"]
+                                  .includes(hoPage)))
                            ? 1500
                          : (!docView && hoPage === "employees")
                            ? 1300
@@ -1365,6 +1382,7 @@ export default function App() {
           {docView?.mode === "project" && (
             <ProjectPage projectId={docView.projectId} me={me}
                          initialTab={docView.tab}
+                         initialClaimId={docView.claimId}
                          onClose={closeDoc} onOpenDoc={openDoc} />
           )}
           {docView?.mode === "vessels" && (
@@ -1629,6 +1647,20 @@ export default function App() {
             ["FINANCE", "ADMIN", "DIRECTOR", "SIGNATORY"].includes(me.role) &&
             hoPage === "cost-heads" && (
             <CostHeadsPage me={me} />
+          )}
+          {/* One mount for both pages, so going from the home to the
+              register keeps what was loaded and the filter just set. */}
+          {!docView && !openSite
+            && [me.role, ...(me.extra_roles || [])]
+              .some((r) => COMMERCIAL.includes(r))
+            && ["commercial", "claims-register"].includes(hoPage) && (
+            <ErrorBoundary label="Commercial">
+              <CommercialPage
+                view={hoPage === "commercial" ? "home" : "claims"}
+                onGo={(key) => setHoPage(key)}
+                onOpenProject={(id, tab, claimId) => setDocView({
+                  mode: "project", projectId: id, tab, claimId })} />
+            </ErrorBoundary>
           )}
           {!docView && !openSite &&
             ["QS", "DIRECTOR", "ADMIN", "SIGNATORY", "PM", "FINANCE"]
