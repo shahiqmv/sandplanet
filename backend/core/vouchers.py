@@ -570,17 +570,25 @@ def awaiting_voucher():
     2026-08-22).
     """
     from .procurement import pr_cash_total
-    docs = Document.objects.filter(is_void=False).exclude(
-        id__in=_on_live_voucher())
+    docs = Document.objects.filter(is_void=False)
     out = []
+    # A PR is on the list by its cash rows not yet on a voucher: paid
+    # supplier by supplier, it stays until the last is vouchered (owner
+    # 2026-10-27). It is NOT taken off because one of its suppliers sits on
+    # a voucher still being processed — each supplier has a voucher of their
+    # own, and pr_open_rows already leaves that one out. With that exclusion
+    # a PR whose amounts changed could not be re-vouchered while any one of
+    # its vouchers was with the signatory: four released suppliers were
+    # nowhere to be found (accounts 2026-12-02, PR-515).
     for doc in docs.filter(doc_type="PR", status__in=PR_PAYING) \
             .select_related("site"):
-        # by its cash rows not yet on a voucher: a PR paid supplier by
-        # supplier stays until the last is vouchered (owner 2026-10-27)
         if pr_cash_total(doc) > 0 and pr_open_rows(doc):
             out.append(doc)
+    # A requisition has one payee and one voucher at a time: while that one
+    # is being processed there is nothing more of it to pick.
     for doc in docs.filter(doc_type="PYR",
                            status__in=PYR_PAYING + ("AUTHORISED",)) \
+            .exclude(id__in=_on_live_voucher()) \
             .select_related("site", "payment_request"):
         if doc.status == "AUTHORISED" and not _part_authorised(
                 source_document=doc):

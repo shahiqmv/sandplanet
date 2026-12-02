@@ -901,6 +901,44 @@ class OnePayeePerVoucherTests(VoucherBase):
         again = self.create_voucher([pr])
         self.assertEqual(again.status_code, 400)
 
+    def awaiting(self):
+        self.client.force_authenticate(self.finance)
+        return {x["ref"]: x for x in
+                self.client.get("/api/v1/finance/awaiting-voucher").data}
+
+    def test_a_pr_stays_on_the_list_for_its_other_suppliers(self):
+        """One supplier's voucher still being processed does not take the
+        whole request off the list: the others are still to be vouchered
+        (accounts 2026-12-02 — a request re-approved at new amounts had one
+        voucher with the signatory, and its four other suppliers could not
+        be found)."""
+        pr = self.pr_with_suppliers(("Reef Hardware", 700), ("Atoll Cooling", 2926),
+                                    ("Lagoon Lights", 3564))
+        doc = Document.objects.get(ref=pr)
+        rows = {r.vendor: r.id for r in doc.current_revision.lines.all()}
+        self.client.force_authenticate(self.finance)
+        r = self.client.post("/api/v1/payment-vouchers", {
+            "source_refs": [pr],
+            "pr_rows": {pr: [rows["Lagoon Lights"]]}}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        pv = r.data["created"][0]["ref"]
+        self.voucher_action(pv, "submit", self.finance)      # in progress
+        row = self.awaiting()[pr]
+        self.assertEqual(sorted(x["vendor"] for x in row["pr_rows"]),
+                         ["Atoll Cooling", "Reef Hardware"])
+        self.assertEqual(Decimal(str(row["amount"])), Decimal("3626"))
+        # and they can be vouchered while the first is still with the signatory
+        r = self.create_voucher([pr])
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(len(r.data["created"]), 2)
+        self.assertNotIn(pr, self.awaiting())                # all three placed
+
+    def test_a_requisition_on_a_voucher_in_progress_is_off_the_list(self):
+        a = self.director_approved_pyr(amount=3000, payee="Boat Co")
+        self.assertIn(a, self.awaiting())
+        self.create_voucher([a])
+        self.assertNotIn(a, self.awaiting())
+
     def test_all_or_nothing(self):
         a = self.director_approved_pyr(amount=3000, payee="Boat Co")
         b = self.director_approved_pyr(amount=1500, payee="Fuel Co")
