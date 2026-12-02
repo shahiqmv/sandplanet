@@ -144,24 +144,66 @@ def create_tender(data, actor):
     return t, None
 
 
+# The enquiry's own facts: what it is, who it is for and when it is due.
+# They were typed once when the tender was opened and there was no way to
+# put a wrong one right — a title that named two jobs had to be changed for
+# the QS behind the screen (owner 2026-12-02). The Director puts them right,
+# or Admin: they are the face the offer is known by, not a working figure.
+DETAIL_ROLES = ("DIRECTOR", "ADMIN")
+# ...and of those, what prints on the offer. Once it has gone up for
+# approval the document the approvers read is the document that goes out,
+# so these change only while it is being priced — like the currency.
+FACE = ("client_name", "title", "scope")
+DETAILS = FACE + ("client_contact", "enquiry_date", "due_date")
+DETAIL_NAMES = {"client_name": "client", "title": "title", "scope": "scope",
+                "client_contact": "client contact",
+                "enquiry_date": "enquiry date", "due_date": "due date"}
+
+
+def _detail_changes(t, data):
+    """{field: (was, now)} for the details `data` would really change."""
+    out = {}
+    for f in DETAILS:
+        if f not in data:
+            continue
+        raw = data.get(f)
+        if f in ("enquiry_date", "due_date"):
+            now = str(raw or "")[:10]
+            was = getattr(t, f).isoformat() if getattr(t, f) else ""
+        else:
+            now = (raw or "").strip() if f != "client_contact" else (raw or "")
+            if f == "client_name":
+                now = now[:160]
+            was = getattr(t, f) or ""
+        if now != was:
+            out[f] = (was, now)
+    return out
+
+
 def edit_tender(t, data, actor):
-    """Correct the enquiry's own facts. Never the reference, never the site —
-    the reference has been quoted to the client and the site is what the
-    number was issued against."""
+    """Correct the enquiry's own facts, its terms and its currency. Never
+    the reference or the site here — a tender opened under the wrong site
+    is moved, and renumbered, by `move_site`."""
     if t.document.status not in OPEN_STATUSES:
         return "This tender is closed — its details cannot be changed."
-    if "client_name" in data:
-        t.client_name = (data.get("client_name") or "").strip()[:160]
-    if "title" in data:
-        t.title = (data.get("title") or "").strip()
-    if "client_contact" in data:
-        t.client_contact = data.get("client_contact") or ""
-    if "scope" in data:
-        t.scope = data.get("scope") or ""
-    if "enquiry_date" in data:
-        t.enquiry_date = data.get("enquiry_date") or None
-    if "due_date" in data:
-        t.due_date = data.get("due_date") or None
+    details = _detail_changes(t, data)
+    if details:
+        if actor.role not in DETAIL_ROLES:
+            return ("The Director or Admin changes a tender's own details "
+                    "— its title, client and dates.")
+        face = [DETAIL_NAMES[f] for f in FACE if f in details]
+        if face and t.document.status != "DRAFT":
+            return (f"The {' and '.join(face)} print on the offer that went "
+                    "up for approval — return it to draft to change "
+                    f"{'them' if len(face) > 1 else 'it'}.")
+        for f, (_was, now) in details.items():
+            if f in ("enquiry_date", "due_date"):
+                try:
+                    setattr(t, f, date.fromisoformat(now) if now else None)
+                except ValueError:
+                    return f"The {DETAIL_NAMES[f]} is not a date."
+            else:
+                setattr(t, f, now)
     if "submit_our_format" in data:
         t.submit_our_format = bool(data.get("submit_our_format"))
     was = (t.currency, t.usd_shown, t.offer_rate)
@@ -211,6 +253,14 @@ def edit_tender(t, data, actor):
     t.save()
     audit("tender", t.id, "TENDER_EDITED", actor=actor,
           detail={"ref": t.document.ref})
+    if details:
+        # what it was and what it is now — the scope and the contact by
+        # name only, they run to paragraphs
+        audit("tender", t.id, "TENDER_DETAILS_CHANGED", actor=actor,
+              detail={"ref": t.document.ref, "changed": {
+                  DETAIL_NAMES[f]: ([was, now] if f not in
+                                    ("scope", "client_contact") else "edited")
+                  for f, (was, now) in details.items()}})
     if was != (t.currency, t.usd_shown, t.offer_rate):
         audit("tender", t.id, "TENDER_CURRENCY_SET", actor=actor,
               detail={"ref": t.document.ref, "currency": t.currency,
@@ -472,6 +522,48 @@ def return_for_rework(t, data, actor):
     audit("tender", t.id, "TENDER_RETURNED", actor=actor,
           detail={"ref": doc.ref, "rev": _rev_label(doc),
                   "reason": reason[:300]})
+    return None
+
+
+@transaction.atomic
+def move_site(t, data, actor):
+    """Put a tender under the site it belongs to. Its reference is the
+    site's — TDR-<site>-NNN — so it takes the next number there and the old
+    one is retired, never reused. Only while it is in draft and nothing has
+    gone to the client under the old number: after that the reference is
+    theirs as much as ours. (Two enquiries for one resort were opened under
+    its sister resort and had to be moved behind the screen, owner
+    2026-12-02.)"""
+    from .models import Comment, Notification, Site
+    from .numbering import next_ref
+    if actor.role not in DETAIL_ROLES:
+        return "The Director or Admin moves a tender to another site."
+    doc = t.document
+    if doc.status != "DRAFT":
+        return ("A tender is moved only while it is in draft — its "
+                "reference changes with its site.")
+    if (doc.revisions.filter(issued_at__isnull=False).exists()
+            or t.queries.filter(issued_at__isnull=False).exists()):
+        return ("Something has already gone to the client under "
+                f"{doc.ref} — it keeps that reference and its site.")
+    site = Site.objects.filter(pk=data.get("site_id") or 0).first()
+    if site is None:
+        return "Pick the site this tender belongs to."
+    if site.id == doc.site_id:
+        return f"It is already under {site.code}."
+    old, was_site = doc.ref, doc.site.code
+    new = next_ref("TDR", site)
+    doc.ref, doc.site = new, site
+    doc.save(update_fields=["ref", "site", "updated_at"])
+    # what points at it by its reference follows it
+    Notification.objects.filter(doc_ref=old).update(doc_ref=new)
+    Comment.objects.filter(thread=f"ref:{old}").update(thread=f"ref:{new}")
+    if old in (t.doc_ref or ""):
+        t.doc_ref = t.doc_ref.replace(old, new)
+        t.save(update_fields=["doc_ref"])
+    audit("tender", t.id, "TENDER_MOVED", actor=actor,
+          detail={"ref": new, "was": old, "site": site.code,
+                  "was_site": was_site})
     return None
 
 

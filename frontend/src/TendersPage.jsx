@@ -83,7 +83,7 @@ export default function TendersPage({ me, sites, initialOpenId, onOpened }) {
   // A tender holds a full bill of quantities. It gets the page, not a modal
   // floated over the register (owner 2026-09-09).
   if (open) {
-    return <TenderDetail id={open} me={me}
+    return <TenderDetail id={open} me={me} sites={sites}
                          onClose={() => { setOpen(null); load(); }} />;
   }
 
@@ -359,8 +359,124 @@ const TABS = [
   ["boq", "Bill of quantities"],
 ];
 
-function TenderDetail({ id, me, onClose }) {
+// The tender's own details — title, client, contact, scope and dates — and
+// the site it is under (owner 2026-12-02). They were typed once when it was
+// opened, with no way to put a wrong one right. The Director or Admin can;
+// the server holds the same line, and says why when it refuses.
+const DETAIL_ROLES = ["DIRECTOR", "ADMIN"];
+
+function EditDetails({ t, sites, onSaved, onClose }) {
+  const [f, setF] = useState({
+    title: t.title || "", client_name: t.client_name || "",
+    client_contact: t.client_contact || "", scope: t.scope || "",
+    enquiry_date: t.enquiry_date || "", due_date: t.due_date || "" });
+  const [siteId, setSiteId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const draft = t.status === "DRAFT";
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const lab = { display: "block", fontSize: 12, color: "var(--muted)",
+                marginBottom: 2 };
+  async function save() {
+    setBusy(true); setErr(null);
+    try {
+      // only what was changed: an unchanged title is not a change to it
+      const body = {};
+      Object.keys(f).forEach((k) => {
+        if ((f[k] || "") !== (t[k] || "")) body[k] = f[k];
+      });
+      if (Object.keys(body).length) {
+        onSaved(await api(`/tenders/${t.id}`, { method: "PATCH", body }));
+      }
+      onClose();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  }
+  async function move() {
+    const site = sites.find((x) => String(x.id) === String(siteId));
+    if (!site || !window.confirm(
+      `Move ${t.ref} to ${site.code} — ${site.name}?\n\nIt takes the next `
+      + `tender number at ${site.code}. ${t.ref} is retired and not used `
+      + "again.")) return;
+    setBusy(true); setErr(null);
+    try {
+      onSaved(await api(`/tenders/${t.id}/move`,
+                        { method: "POST", body: { site_id: site.id } }));
+      onClose();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <div style={{ marginTop: 12, padding: "12px 14px", borderRadius: 8,
+                  background: "var(--sp-tint,#f5f8fb)",
+                  border: "1px solid var(--line)" }}>
+      <div style={{ fontWeight: 700, color: "var(--sp-navy)", fontSize: 13.5,
+                    marginBottom: 8 }}>Tender details</div>
+      {!draft && (
+        <p style={{ fontSize: 12.5, color: "#8a6d00", margin: "0 0 8px" }}>
+          The title, client and scope print on the offer that has gone up
+          for approval — return it to draft to change them. The contact and
+          the dates can be changed now.</p>)}
+      <div style={{ display: "grid", gap: "8px 14px",
+                    gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))" }}>
+        <label style={{ gridColumn: "1 / -1" }}>
+          <span style={lab}>Title</span>
+          <input value={f.title} onChange={set("title")} disabled={!draft}
+                 style={{ ...inputStyle, width: "100%" }} /></label>
+        <label><span style={lab}>Client</span>
+          <input value={f.client_name} onChange={set("client_name")}
+                 disabled={!draft} style={{ ...inputStyle, width: "100%" }} />
+        </label>
+        <label><span style={lab}>Client contact</span>
+          <input value={f.client_contact} onChange={set("client_contact")}
+                 style={{ ...inputStyle, width: "100%" }} /></label>
+        <label><span style={lab}>Enquiry received</span>
+          <input type="date" value={f.enquiry_date || ""}
+                 onChange={set("enquiry_date")}
+                 style={{ ...inputStyle, width: "100%" }} /></label>
+        <label><span style={lab}>Submission due</span>
+          <input type="date" value={f.due_date || ""}
+                 onChange={set("due_date")}
+                 style={{ ...inputStyle, width: "100%" }} /></label>
+        <label style={{ gridColumn: "1 / -1" }}>
+          <span style={lab}>Scope</span>
+          <textarea rows={3} value={f.scope} onChange={set("scope")}
+                    disabled={!draft}
+                    style={{ ...inputStyle, width: "100%",
+                             fontFamily: "inherit" }} /></label>
+      </div>
+      {err && <p style={{ color: "#c0392b", fontSize: 13,
+                          margin: "8px 0 0" }}>{err}</p>}
+      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+        <button style={buttonStyle} disabled={busy} onClick={save}>
+          {busy ? "Saving…" : "Save details"}</button>
+        <button style={ghostButton} disabled={busy} onClick={onClose}>
+          Cancel</button>
+      </div>
+      {/* A tender opened under the wrong site. Its reference is the
+          site's, so it is renumbered — only while nothing has gone out. */}
+      {draft && (
+        <div style={{ marginTop: 12, paddingTop: 10, fontSize: 13,
+                      borderTop: "1px solid var(--line)", display: "flex",
+                      gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <span>Opened under the wrong site? Move it to</span>
+          <select value={siteId} onChange={(e) => setSiteId(e.target.value)}
+                  aria-label="Site to move the tender to"
+                  style={{ ...inputStyle, width: "auto", maxWidth: 280 }}>
+            <option value="">— pick the site —</option>
+            {(sites || []).filter((x) => x.id !== t.site_id).map((x) => (
+              <option key={x.id} value={x.id}>{x.code} — {x.name}</option>))}
+          </select>
+          <button style={ghostButton} disabled={busy || !siteId}
+                  onClick={move}>Move and renumber</button>
+          <span style={{ color: "var(--muted)", fontSize: 12 }}>
+            only in draft, before anything has gone to the client</span>
+        </div>)}
+    </div>
+  );
+}
+
+function TenderDetail({ id, me, sites, onClose }) {
   const [t, setT] = useState(null);
+  const [editing, setEditing] = useState(false);
   const [tab, setTab] = useState("offer");
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -412,6 +528,12 @@ function TenderDetail({ id, me, onClose }) {
           {t.assigned_to && (
             <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
               with {t.assigned_to}</span>)}
+          {DETAIL_ROLES.includes(me.role) && live && !editing && (
+            <button style={{ ...ghostButton, marginLeft: "auto",
+                             padding: "3px 12px", fontSize: 12.5 }}
+                    title="Title, client, contact, scope, dates — and the site it is under"
+                    onClick={() => setEditing(true)}>
+              ✎ Edit details</button>)}
         </div>
         <p style={{ margin: "8px 0 2px", fontWeight: 600, fontSize: 16,
                     lineHeight: 1.3 }}>{t.title}</p>
@@ -421,6 +543,9 @@ function TenderDetail({ id, me, onClose }) {
           due {day(t.due_date)} · {t.submit_our_format
             ? "submitted on our bill" : "submitted on the client's bill"}</p>
         {err && <p style={{ color: "#c0392b", fontSize: 13 }}>{err}</p>}
+        {editing && (
+          <EditDetails t={t} sites={sites} onSaved={setT}
+                       onClose={() => setEditing(false)} />)}
 
         <div style={{ display: "flex", gap: 6, marginTop: 12,
                       flexWrap: "wrap" }}>
