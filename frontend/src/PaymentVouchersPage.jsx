@@ -216,7 +216,11 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
     if (query) p.set("q", query);
     else if (tab !== "all") p.set("status", tab);
     return api(`/payment-vouchers?${p.toString()}`).then((r) => {
-      setVouchers(reset ? r.vouchers : [...vouchers, ...r.vouchers]);
+      // a voucher raised since the last page was fetched pushes the rest
+      // down one, so the next page can repeat a row already on screen
+      const have = new Set(vouchers.map((v) => v.ref));
+      setVouchers(reset ? r.vouchers
+        : [...vouchers, ...r.vouchers.filter((v) => !have.has(v.ref))]);
       setVTotal(r.total);
       setVHasMore(r.has_more);
       setCounts(r.counts || {});
@@ -232,6 +236,34 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
     loadVouchers(true);
   };
   useEffect(reload, []);
+  // After working on ONE voucher — a slip filed, a payment recorded, a date
+  // put right, a check or an approval — only that voucher is fetched again
+  // and put back where it was. Reloading the list from the top threw away
+  // everything brought in with "Load more", so accounts working down the
+  // list had to find their place again after every slip (accounts
+  // 2026-12-02). A voucher that has left the tab on screen (checked,
+  // approved) drops out of it; the tabs' counts come with the voucher.
+  const refreshVoucher = (ref = open) => {
+    if (!ref) { reload(); return; }
+    setError(null);
+    if (isFinance) {
+      api("/finance/awaiting-voucher").then(setAwaiting)
+        .catch((e) => setError(e.message));
+    }
+    api(`/payment-vouchers/${encodeURIComponent(ref)}`).then((r) => {
+      const { counts: n, check_required: check, ...pv } = r;
+      const stays = !!vSearch || tab === "all" || pv.status === tab;
+      if (!stays && vouchers.some((v) => v.ref === ref))
+        setVTotal((t) => Math.max(0, t - 1));
+      setVouchers((list) => (stays
+        ? list.map((v) => (v.ref === ref ? pv : v))
+        : list.filter((v) => v.ref !== ref)));
+      // the window still open on it shows what was just done
+      setOpenPv((cur) => (cur && cur.ref === ref ? pv : cur));
+      if (n) setCounts(n);
+      if (check != null) setCheckRequired(check);
+    }).catch((e) => setError(e.message));
+  };
   // Refetch from the top whenever the status tab changes.
   useEffect(() => {
     setVq(""); setVSearch(""); loadVouchers(true, ""); setTicked({});
@@ -338,7 +370,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
   const voucherAction = (ref, action, body) => run(async () => {
     await api(`/payment-vouchers/${ref}/actions/${action}`,
               { method: "POST", body: body || {} });
-    setOpen(null); setQueries({}); setNote(""); reload();
+    setOpen(null); setQueries({}); setNote(""); refreshVoucher(ref);
   });
 
   const approveTicked = () => {
@@ -758,7 +790,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
   const redate = (pvRef, lineId, on) => run(async () => {
     await api(`/payment-vouchers/${pvRef}/actions/payment-date`,
               { method: "POST", body: { line_id: lineId, paid_date: on } });
-    reload();
+    refreshVoucher(pvRef);
   });
 
   const payPyr = (ref, requested, isUsd) => run(async () => {
@@ -770,7 +802,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
     if (payDate) fd.append("paid_date", payDate);
     if (paySlip) fd.append("file", paySlip);
     await apiUpload(`/documents/${ref}/actions/pay`, fd);
-    cancelPay(); reload();
+    cancelPay(); refreshVoucher();
   });
 
   const payVendor = (prRef, lineId) => run(async () => {
@@ -781,7 +813,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
     if (payDate) fd.append("paid_date", payDate);
     if (paySlip) fd.append("file", paySlip);
     await apiUpload(`/pr/${prRef}/vendor-payment`, fd);
-    cancelPay(); reload();
+    cancelPay(); refreshVoucher();
   });
 
   // The slip goes with the payment — it used to be offered and never sent.
@@ -793,7 +825,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
     if (payDate) fd.append("paid_date", payDate);
     if (paySlip) fd.append("file", paySlip);
     await apiUpload(`/payment-vouchers/${pvRef}/actions/settle-payable`, fd);
-    cancelPay(); reload();
+    cancelPay(); refreshVoucher(pvRef);
   });
   // A slip for a payable already paid, filed late.
   const filePayableSlip = (pvRef, payableId, file) => run(async () => {
@@ -801,7 +833,7 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
     fd.append("payable_id", payableId);
     fd.append("file", file);
     await apiUpload(`/payment-vouchers/${pvRef}/actions/payable-slip`, fd);
-    reload();
+    refreshVoucher(pvRef);
   });
 
   const payFormFields = (opts = {}) => (

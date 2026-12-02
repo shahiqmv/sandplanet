@@ -158,6 +158,31 @@ class VoucherHappyPathTests(VoucherBase):
             404)
 
 
+class OneVoucherRefreshTests(VoucherBase):
+    """After working on a voucher the screen fetches that one voucher again,
+    not the list — reloading the list from the top lost the reader's place in
+    it. So the single voucher has to bring the tabs' counts with it."""
+
+    def test_one_voucher_comes_with_the_tab_counts(self):
+        a = self.director_approved_pyr(amount=3000, payee="A")
+        b = self.director_approved_pyr(amount=1500, payee="B")
+        first = self.create_voucher([a]).data["ref"]
+        second = self.create_voucher([b]).data["ref"]
+        self.voucher_action(first, "submit", self.finance)
+        self.client.force_authenticate(self.finance)
+        one = self.client.get(f"/api/v1/payment-vouchers/{first}").data
+        whole = self.client.get("/api/v1/payment-vouchers").data
+        self.assertEqual(one["ref"], first)
+        self.assertEqual(one["counts"], whole["counts"])
+        # submitted: with the accountant, or straight with the signatory
+        # where the company has none
+        self.assertIn(one["status"], ("SUBMITTED", "CHECKED"))
+        self.assertEqual((one["counts"]["DRAFT"], one["counts"][one["status"]]),
+                         (1, 1))
+        self.assertEqual(self.client.get(
+            f"/api/v1/payment-vouchers/{second}").data["status"], "DRAFT")
+
+
 class VoucherQueryTests(VoucherBase):
     def test_queried_line_returns_source_others_commit(self):
         a = self.director_approved_pyr(amount=3000, payee="A")

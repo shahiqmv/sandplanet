@@ -484,6 +484,16 @@ def payable_due_date(request, pk):
                      "terms": p.terms})
 
 
+def _status_counts():
+    """How many vouchers sit in each state, whatever tab is open — the tabs
+    wear the numbers so a signatory sees the queue length without opening it.
+    """
+    counts = dict(Document.objects.filter(doc_type="PV", is_void=False)
+                  .values_list("status").annotate(n=Count("id")))
+    return {k: counts.get(k, 0)
+            for k in ("DRAFT", "SUBMITTED", "CHECKED", "APPROVED")}
+
+
 @api_view(["GET", "POST"])
 def payment_vouchers(request):
     if request.method == "POST":
@@ -543,16 +553,11 @@ def payment_vouchers(request):
         offset = 0
     total = qs.count()
     page = list(qs[offset:offset + limit])
-    # How many sit in each state, whatever tab is open — the tabs wear the
-    # numbers so a signatory sees the queue length without opening it.
-    counts = dict(Document.objects.filter(doc_type="PV", is_void=False)
-                  .values_list("status").annotate(n=Count("id")))
     return Response({
         "vouchers": [_voucher_info(pv) for pv in page],
         "total": total, "offset": offset, "limit": limit,
         "has_more": offset + limit < total,
-        "counts": {k: counts.get(k, 0)
-                   for k in ("DRAFT", "SUBMITTED", "CHECKED", "APPROVED")},
+        "counts": _status_counts(),
         # whether a submitted voucher waits on the accountant (the tabs and
         # the buttons read differently when the company has none)
         "check_required": vouchers.check_required()})
@@ -566,8 +571,12 @@ def payment_voucher_detail(request, ref):
         return Response({"detail": "Not found."}, status=404)
     if request.user.role not in ("FINANCE", "SIGNATORY", "ADMIN"):
         return Response({"detail": "Finance / signatory only."}, status=403)
+    # The counts ride along so the screen can refresh one voucher after
+    # working on it — the tabs' numbers included — without reloading the list
+    # and losing the reader's place in it (accounts 2026-12-02).
     return Response({**_voucher_info(pv),
-                     "check_required": vouchers.check_required()})
+                     "check_required": vouchers.check_required(),
+                     "counts": _status_counts()})
 
 
 def _pay_str(li):
