@@ -11,8 +11,10 @@ Claims tab shows — the same valuation, the same revenue summary.
 """
 from collections import Counter
 
+from django.utils import timezone
+
 from . import commercial
-from .models import Project, SitePmHistory
+from .models import Project, SitePmHistory, Variation
 
 # Those who work the commercial side or sign what comes of it. The
 # accountant is a Finance user with the Accountant access added.
@@ -21,6 +23,10 @@ ROLES = ("QS", "DIRECTOR", "ADMIN", "SIGNATORY", "PM")
 # what a project's row counts as still to be done on its claims
 OPEN = ("DRAFT", "SUBMITTED", "CERTIFIED")
 ORDER = {"ACTIVE": 0, "AWARDED": 1, "ON_HOLD": 2, "POTENTIAL": 3, "CLOSED": 4}
+# a variation between being written and the Employer's answer
+VO_OPEN = ("DRAFT", "PD_PENDING", "PD_APPROVED", "SUBMITTED")
+# a tender still being priced is flagged this many days before it is due
+TENDER_DUE_DAYS = 14
 
 
 def can_use(user):
@@ -66,7 +72,8 @@ def overview(user, scope="all"):
     else:
         scope = "all"
     projects.sort(key=lambda p: (ORDER.get(p.status, 9), p.site.code, p.code))
-    rows, claims = [], []
+    rows, claims, attention = [], [], []
+    today = timezone.localdate()
     for p in projects:
         # one valuation of each claim serves its row, the register and the
         # revenue summary — and the chain of claims before it
@@ -79,8 +86,9 @@ def overview(user, scope="all"):
         currency = rev["currency"]
         own = []
         for c in mains:
-            w = commercial.claim_valuation(c, _cache=cache)["waterfall"]
-            own.append(_claim_row(p, c, w, currency))
+            val = commercial.claim_valuation(c, _cache=cache)
+            own.append(_claim_row(p, c, val["waterfall"], currency))
+            attention += _claim_attention(p, c, val, currency, today)
         claims += own
         last = next((r for r in reversed(own) if not r["variation_ref"]),
                     own[-1] if own else None)
@@ -105,6 +113,10 @@ def overview(user, scope="all"):
                 "id", "ref", "status", "work_done_upto", "total")}
                 if last else None),
         })
+    variations = _variations(projects, today)
+    attention += [a for v in variations if (a := _variation_attention(v))]
+    attention += _tender_attention(user, scope, today)
+    attention.sort(key=lambda a: (a["rank"], -(a["days"] or 0)))
     return {
         "scope": scope,
         # the switch is for someone who has projects of their own
@@ -113,4 +125,161 @@ def overview(user, scope="all"):
         "projects": rows,
         "claims": claims,
         "counts": dict(Counter(c["status"] for c in claims)),
+        "variations": variations,
+        "variation_counts": dict(Counter(v["status"] for v in variations)),
+        "attention": attention,
     }
+
+
+# ---- what is waiting on someone -------------------------------------------
+#
+# Each entry says what it is, where, why it is on the list and how long it
+# has been so, and what to open. `rank` orders the list: what can cost money
+# or a tender first, then what is waiting on us, then what waits on others.
+
+def _note(group, rank, tone, what, where, text, open_, days=None,
+          amount=None, currency=""):
+    return {"group": group, "rank": rank, "tone": tone, "what": what,
+            "where": where, "text": text, "days": days, "amount": amount,
+            "currency": currency, "open": open_}
+
+
+def _days(since, today):
+    if since is None:
+        return None
+    if hasattr(since, "hour"):
+        since = timezone.localtime(since).date()
+    return max((today - since).days, 0)
+
+
+def _claim_attention(project, claim, val, currency, today):
+    from .receivables import due_date
+    where = f"{project.code} · {project.site.code}"
+    target = {"type": "claim", "project_id": project.id, "claim_id": claim.id}
+    w = val["waterfall"]
+    out = []
+    if claim.status in ("DRAFT", "SUBMITTED"):
+        # A back charge taken off the certified work on an earlier claim and
+        # left off this one is still deducted — right if it was raised once,
+        # a double deduction if this claim re-worded it. Worth a look before
+        # the claim goes out. (After-GST charges raised claim by claim are
+        # the normal case and are not listed.)
+        left = [d for d in val["carried_deductions"]
+                if d["before_gst"] or d["kind"] == "WITHHELD"]
+        if left:
+            names = ", ".join(d["label"] for d in left[:2]) + (
+                f" and {len(left) - 2} more" if len(left) > 2 else "")
+            out.append(_note(
+                "claims", 1, "alert", claim.ref, where,
+                f"earlier back charge not on this claim's list — {names}",
+                target, amount=sum(d["cumulative"] for d in left),
+                currency=currency))
+    if claim.status == "DRAFT":
+        out.append(_note("claims", 4, "warn", claim.ref, where,
+                         "in draft — to finish and submit", target,
+                         days=_days(claim.updated_at, today),
+                         amount=w["total"], currency=currency))
+    elif claim.status == "SUBMITTED":
+        out.append(_note("claims", 5, "warn", claim.ref, where,
+                         "with the Director for clearance", target,
+                         days=_days(claim.updated_at, today),
+                         amount=w["total"], currency=currency))
+    elif claim.status == "CERTIFIED":
+        late = (today - due_date(claim)).days
+        if late > 0:
+            out.append(_note("claims", 7, "alert", claim.ipc_ref, where,
+                             "certified and past its due date, not paid",
+                             target, days=late, amount=w["net_to_pay"],
+                             currency=currency))
+    return out
+
+
+def _variations(projects, today):
+    """Every variation on these projects, as one list."""
+    by_id = {p.id: p for p in projects}
+    out = []
+    for v in (Variation.objects.filter(project_id__in=list(by_id))
+              .prefetch_related("items").order_by("project_id", "seq")):
+        p = by_id[v.project_id]
+        boq = getattr(p, "boq", None)
+        # how long it has stood where it stands
+        since = {"PD_PENDING": v.updated_at, "PD_APPROVED": v.pd_approved_at,
+                 "SUBMITTED": v.sent_at, "DRAFT": v.updated_at}.get(v.status)
+        out.append({
+            "id": v.id, "project_id": p.id, "project_code": p.code,
+            "project_title": p.title, "site_code": p.site.code,
+            "ref": v.ref, "title": v.title, "kind": v.kind,
+            "status": v.status, "status_label": v.get_status_display(),
+            "billing": v.billing, "amount": v.signed_total,
+            "currency": boq.currency if boq else "USD",
+            "ref_date": v.ref_date, "sent_at": v.sent_at,
+            "employer_approved_on": v.employer_approved_on,
+            "employer_ref": v.employer_ref,
+            "waiting_days": _days(since, today),
+        })
+    return out
+
+
+def _variation_attention(v):
+    why = {"PD_PENDING": (3, "warn", "with the Director for approval"),
+           "PD_APPROVED": (3, "warn", "approved internally — not yet sent "
+                                      "to the Employer"),
+           "SUBMITTED": (6, "info", "with the Employer"),
+           "DRAFT": (4, "info", "in draft")}.get(v["status"])
+    if why is None:
+        return None
+    rank, tone, text = why
+    return _note("variations", rank, tone, v["ref"],
+                 f"{v['project_code']} · {v['site_code']}", text,
+                 {"type": "project", "project_id": v["project_id"],
+                  "tab": "variations"},
+                 days=v["waiting_days"], amount=v["amount"],
+                 currency=v["currency"])
+
+
+def _tender_attention(user, scope, today):
+    """Tenders still being priced with their due date close or past, and
+    query sheets sent to a client with questions still unanswered."""
+    from . import tenders as svc
+    from .models import TenderQuery
+    if not svc.can_view(user):
+        return []
+    qs = svc.visible_to(user).filter(document__status__in=svc.OPEN_STATUSES)
+    if scope == "mine":
+        qs = qs.filter(assigned_to=user)
+    out, ids = [], []
+    for t in qs:
+        ids.append(t.id)
+        doc = t.document
+        where = f"{t.client_name} · {doc.site.code}" if doc.site_id \
+            else t.client_name
+        target = {"type": "tender", "tender_id": t.id}
+        if doc.status in svc.WORKING_STATUSES and t.due_date:
+            left = (t.due_date - today).days
+            if left < 0:
+                out.append(_note("tenders", 0, "alert", doc.ref, where,
+                                 "past its due date and not yet sent",
+                                 target, days=-left))
+            elif left <= TENDER_DUE_DAYS:
+                out.append(_note(
+                    "tenders", 2, "warn", doc.ref, where,
+                    "due today" if left == 0 else
+                    f"due in {left} day{'' if left == 1 else 's'}", target))
+    for q in (TenderQuery.objects.filter(tender_id__in=ids,
+                                         issued_at__isnull=False)
+              .select_related("tender__document__site")
+              .prefetch_related("items")):
+        items = list(q.items.all())
+        waiting = sum(1 for i in items if not i.is_answered)
+        if not waiting:
+            continue
+        t = q.tender
+        out.append(_note(
+            "tenders", 8, "info", q.ref,
+            f"{t.client_name} · {t.document.site.code}"
+            if t.document.site_id else t.client_name,
+            f"{waiting} of {len(items)} question"
+            f"{'' if len(items) == 1 else 's'} unanswered",
+            {"type": "tender", "tender_id": t.id},
+            days=_days(q.issued_at, today)))
+    return out

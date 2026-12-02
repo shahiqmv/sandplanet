@@ -29,6 +29,16 @@ const TYPE_LABEL = { ADVANCE: "Advance", INTERIM: "Interim",
                      RELEASE: "Retention release", FINAL: "Final account" };
 const OPEN = ["DRAFT", "SUBMITTED", "CERTIFIED"];
 
+// a variation's two approvals — ours, then the Employer's
+const VO_TONE = { DRAFT: "info", PD_PENDING: "warn", PD_APPROVED: "warn",
+                  SUBMITTED: "info", APPROVED: "ok", REJECTED: "alert" };
+const VO_LABEL = { DRAFT: "Draft", PD_PENDING: "With the Director",
+                   PD_APPROVED: "To send to the Employer",
+                   SUBMITTED: "With the Employer", APPROVED: "Approved",
+                   REJECTED: "Rejected" };
+const VO_OPEN = ["DRAFT", "PD_PENDING", "PD_APPROVED", "SUBMITTED"];
+const days = (n) => `${n} day${n === 1 ? "" : "s"}`;
+
 const SCOPE_KEY = "planet:commercial-scope";
 function readScope() {
   try { return localStorage.getItem(SCOPE_KEY) || "mine"; }
@@ -46,10 +56,11 @@ const pill = (on) => ({
 // and how it was filtered is kept for the return, so the register comes
 // back where it was left — and is then read again, for the claim just
 // worked on.
-const kept = { scope: null, data: null, status: "open", projectId: "",
-               q: "", closed: false };
+const kept = { scope: null, data: null, status: "open", voStatus: "open",
+               projectId: "", q: "", closed: false };
 
-export default function CommercialPage({ view, onGo, onOpenProject }) {
+export default function CommercialPage({ view, onGo, onOpenProject,
+                                         onOpenTender }) {
   const [scope, setScope] = useState(readScope);
   const [data, setData] = useState(
     kept.scope === scope ? kept.data : null);
@@ -58,10 +69,11 @@ export default function CommercialPage({ view, onGo, onOpenProject }) {
   // the register's filters live here so a figure on the home page can set
   // them on its way to the register
   const [status, setStatus] = useState(kept.status);
+  const [voStatus, setVoStatus] = useState(kept.voStatus);
   const [projectId, setProjectId] = useState(kept.projectId);
   const [q, setQ] = useState(kept.q);
   const [closed, setClosed] = useState(kept.closed);
-  Object.assign(kept, { status, projectId, q, closed });
+  Object.assign(kept, { status, voStatus, projectId, q, closed });
 
   useEffect(() => {
     let stale = false;
@@ -97,19 +109,34 @@ export default function CommercialPage({ view, onGo, onOpenProject }) {
 
   const toClaims = (s) => { setStatus(s); setProjectId(""); setQ("");
                             onGo("claims-register"); };
+  const toVariations = (s) => { setVoStatus(s); setProjectId(""); setQ("");
+                                onGo("variations-register"); };
+  // an entry on the attention list opens the thing it is about
+  const openNote = (o) => (
+    o.type === "claim" ? onOpenProject(o.project_id, "claims", o.claim_id)
+    : o.type === "tender" ? onOpenTender(o.tender_id)
+    : onOpenProject(o.project_id, o.tab));
 
-  return view === "claims"
-    ? <ClaimsRegister data={data} switcher={switcher} busy={busy}
-        status={status} setStatus={setStatus} projectId={projectId}
-        setProjectId={setProjectId} q={q} setQ={setQ}
-        onOpenProject={onOpenProject} />
-    : <Home data={data} switcher={switcher} busy={busy} q={q} setQ={setQ}
-        closed={closed} setClosed={setClosed} toClaims={toClaims}
-        onOpenProject={onOpenProject} />;
+  if (view === "claims") {
+    return <ClaimsRegister data={data} switcher={switcher} busy={busy}
+      status={status} setStatus={setStatus} projectId={projectId}
+      setProjectId={setProjectId} q={q} setQ={setQ}
+      onOpenProject={onOpenProject} />;
+  }
+  if (view === "variations") {
+    return <VariationsRegister data={data} switcher={switcher} busy={busy}
+      status={voStatus} setStatus={setVoStatus} projectId={projectId}
+      setProjectId={setProjectId} q={q} setQ={setQ}
+      onOpenProject={onOpenProject} />;
+  }
+  return <Home data={data} switcher={switcher} busy={busy} q={q} setQ={setQ}
+    closed={closed} setClosed={setClosed} toClaims={toClaims}
+    toVariations={toVariations} openNote={openNote}
+    onOpenProject={onOpenProject} />;
 }
 
 function Home({ data, switcher, busy, q, setQ, closed, setClosed, toClaims,
-                onOpenProject }) {
+                toVariations, openNote, onOpenProject }) {
   const term = q.trim().toLowerCase();
   const nClosed = data.projects.filter((p) => p.status === "CLOSED").length;
   // Site by site (owner 2026-12-02): a QS thinks of a job as the resort it
@@ -135,6 +162,8 @@ function Home({ data, switcher, busy, q, setQ, closed, setClosed, toClaims,
   });
   const live = data.projects.filter((p) => p.status !== "CLOSED").length;
   const c = data.counts;
+  const vc = data.variation_counts || {};
+  const voOpen = VO_OPEN.reduce((n, st) => n + (vc[st] || 0), 0);
   const link = { cursor: "pointer" };
 
   return (
@@ -164,7 +193,17 @@ function Home({ data, switcher, busy, q, setQ, closed, setClosed, toClaims,
                 tone={c.CERTIFIED ? "warn" : "ok"}
                 context={c.CERTIFIED ? "with the client to pay" : "none"} />
         </div>
+        <div style={{ flex: 1, minWidth: 130, ...link }}
+             title="Open the variations register on these"
+             onClick={() => toVariations("open")}>
+          <Stat label="Variations in progress" value={voOpen}
+                tone={voOpen ? "warn" : "ok"}
+                context={voOpen
+                  ? `${vc.SUBMITTED || 0} with the Employer` : "none"} />
+        </div>
       </section>
+
+      <Attention notes={data.attention || []} onOpen={openNote} />
 
       <section style={card}>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap",
@@ -463,6 +502,237 @@ function ClaimsRegister({ data, switcher, busy, status, setStatus, projectId,
             {Object.entries(totals).map(([ccy, v]) =>
               `${ccy} ${money(v)}`).join(" + ")} incl. GST. By site and
             project, each project's latest claim first.
+          </p>)}
+      </section>
+    </>
+  );
+}
+
+
+// What is waiting on someone (owner 2026-12-02): tenders close to their due
+// date, claims to finish or chase, variations between their two approvals.
+// The server orders it — what can lose a tender or deduct money twice first.
+const NOTE_GROUPS = [["tenders", "Tenders"], ["claims", "Claims"],
+                     ["variations", "Variations"]];
+const DOT = { alert: "var(--red-fg)", warn: "var(--amber-fg)",
+              info: "var(--muted)" };
+
+function Attention({ notes, onOpen }) {
+  const [all, setAll] = useState({});
+  if (!notes.length) return null;
+  return (
+    <section style={card}>
+      <div style={{ fontWeight: 700, color: "var(--navy)", fontSize: 14,
+                    marginBottom: 8 }}>
+        Needs attention
+        <span style={{ fontWeight: 500, color: "var(--muted)",
+                       fontSize: 12.5 }}> · {notes.length}</span>
+      </div>
+      <div style={{ display: "grid", gap: "6px 28px",
+                    gridTemplateColumns:
+                      "repeat(auto-fit, minmax(320px, 1fr))" }}>
+        {NOTE_GROUPS.map(([key, label]) => {
+          const mine = notes.filter((a) => a.group === key);
+          if (!mine.length) return null;
+          const shown = all[key] ? mine : mine.slice(0, 6);
+          return (
+            <div key={key}>
+              <div style={{ fontSize: 11, color: "var(--muted)",
+                            textTransform: "uppercase",
+                            letterSpacing: ".04em", marginBottom: 2 }}>
+                {label} · {mine.length}</div>
+              {shown.map((a, i) => (
+                <div key={i} role="button" tabIndex={0}
+                     title="Open it"
+                     onClick={() => onOpen(a.open)}
+                     onKeyDown={(e) => { if (e.key === "Enter") onOpen(a.open); }}
+                     style={{ display: "flex", gap: 8, padding: "5px 0",
+                              cursor: "pointer", alignItems: "baseline",
+                              borderTop: i ? "1px solid var(--row-line)"
+                                           : "none" }}>
+                  <span aria-hidden="true"
+                        style={{ width: 7, height: 7, borderRadius: 7,
+                                 flex: "0 0 7px", alignSelf: "center",
+                                 background: DOT[a.tone] || DOT.info }} />
+                  <span style={{ flex: 1, minWidth: 0, fontSize: 13 }}>
+                    <b style={{ color: "var(--navy)" }}>{a.what}</b>
+                    <span style={{ color: "var(--muted)", fontSize: 12 }}>
+                      {" "}· {a.where}</span>
+                    <div style={{ fontSize: 12, color: a.tone === "alert"
+                                    ? "var(--red-fg)" : "var(--ink)" }}>
+                      {a.text}{a.days ? ` · ${days(a.days)}` : ""}</div>
+                  </span>
+                  {a.amount != null && (
+                    <span style={{ fontSize: 12, whiteSpace: "nowrap",
+                                   color: "var(--muted)",
+                                   fontVariantNumeric: "tabular-nums" }}>
+                      {a.currency} {money(a.amount)}</span>)}
+                </div>))}
+              {mine.length > 6 && (
+                <button style={{ ...ghostButton, fontSize: 12,
+                                 padding: "1px 9px", marginTop: 4 }}
+                        onClick={() => setAll({ ...all, [key]: !all[key] })}>
+                  {all[key] ? "Show fewer" : `Show all ${mine.length}`}
+                </button>)}
+            </div>);
+        })}
+      </div>
+    </section>
+  );
+}
+
+// Every variation on every project. A row opens the project on its
+// Variations tab, where the approvals and the claim are.
+function VariationsRegister({ data, switcher, busy, status, setStatus,
+                              projectId, setProjectId, q, setQ,
+                              onOpenProject }) {
+  const term = q.trim().toLowerCase();
+  const all = useMemo(() => data.variations || [], [data]);
+  const wanted = (v, s) => s === "all" ? true
+    : s === "open" ? VO_OPEN.includes(v.status) : v.status === s;
+  const scoped = all.filter((v) =>
+    (!projectId || String(v.project_id) === String(projectId))
+    && (!term || [v.ref, v.title, v.employer_ref, v.project_code,
+                  v.project_title, v.site_code].filter(Boolean).join(" ")
+      .toLowerCase().includes(term)));
+  const rows = scoped.filter((v) => wanted(v, status));
+  const n = (s) => scoped.filter((v) => wanted(v, s)).length;
+  const siteName = useMemo(() => Object.fromEntries(
+    data.projects.map((p) => [p.site_code, p.site_name])), [data]);
+  const projects = useMemo(() => {
+    const has = new Set(all.map((v) => v.project_id));
+    return data.projects.filter((p) => has.has(p.id));
+  }, [data, all]);
+  const sorted = [...rows].sort((a, b) =>
+    a.site_code.localeCompare(b.site_code)
+    || a.project_code.localeCompare(b.project_code)
+    || a.project_id - b.project_id || b.id - a.id);
+  const sites = [];
+  sorted.forEach((v) => {
+    let g = sites[sites.length - 1];
+    if (!g || g.code !== v.site_code) {
+      sites.push(g = { code: v.site_code, rows: [], totals: {} });
+    }
+    g.rows.push(v);
+    g.totals[v.currency] = (g.totals[v.currency] || 0) + Number(v.amount || 0);
+  });
+
+  return (
+    <>
+      <Eyebrow meta={data.scope === "mine" ? "my projects" : "all projects"}>
+        Variations</Eyebrow>
+      <section style={card}>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap",
+                      alignItems: "center", marginBottom: 8 }}>
+          {[["open", "In progress"], ["DRAFT", "Draft"],
+            ["PD_PENDING", "With the Director"], ["PD_APPROVED", "To send"],
+            ["SUBMITTED", "With the Employer"], ["APPROVED", "Approved"],
+            ["REJECTED", "Rejected"], ["all", "All"]].map(([k, label]) => (
+            <button key={k} style={pill(status === k)}
+                    onClick={() => setStatus(k)}>
+              {label} · {n(k)}</button>))}
+        </div>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap",
+                      alignItems: "center", marginBottom: 10 }}>
+          <input value={q} onChange={(e) => setQ(e.target.value)}
+                 placeholder="Variation, title, Employer's reference or project"
+                 aria-label="Find a variation"
+                 style={{ ...inputStyle, flex: "1 1 220px", maxWidth: 340 }} />
+          <select value={projectId} aria-label="Project"
+                  onChange={(e) => setProjectId(e.target.value)}
+                  style={{ ...inputStyle, width: "auto", maxWidth: 280 }}>
+            <option value="">Every project</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.code} · {p.site_code}</option>))}
+          </select>
+          {switcher}
+        </div>
+        <div style={{ overflowX: "auto", opacity: busy ? 0.6 : 1 }}>
+          <table style={{ width: "100%", borderCollapse: "collapse" }}>
+            <thead><tr>
+              <th style={th}>Project</th>
+              <th style={th}>Variation</th>
+              <th style={th}>Status</th>
+              <th style={{ ...th, textAlign: "right" }}>Amount</th>
+              <th style={th}>Employer</th>
+            </tr></thead>
+            <tbody>
+              {sites.map((g) => (
+                <Fragment key={g.code}>
+                <tr>
+                  <td colSpan={5}
+                      style={{ ...td, background: "var(--sky-soft,#eef4f9)",
+                               fontWeight: 700, fontSize: 12.5,
+                               color: "var(--navy)",
+                               borderTop: "2px solid var(--sp-border,#d8e1e8)" }}>
+                    {g.code}
+                    {siteName[g.code] && (
+                      <span style={{ fontWeight: 500 }}>
+                        {" "}— {siteName[g.code]}</span>)}
+                    <span style={{ fontWeight: 400, color: "var(--muted)",
+                                   marginLeft: 10, fontSize: 12 }}>
+                      {g.rows.length} variation{g.rows.length === 1 ? "" : "s"}
+                      {" · "}{Object.entries(g.totals).map(([ccy, v]) =>
+                        `${ccy} ${money(v)}`).join(" + ")}</span>
+                  </td>
+                </tr>
+                {g.rows.map((v, i) => (
+                <tr key={v.id} style={{ cursor: "pointer" }}
+                    title="Open the project's variations"
+                    onClick={() => onOpenProject(v.project_id, "variations")}>
+                  <td style={{ ...td, maxWidth: 220 }}>
+                    {g.rows[i - 1]?.project_id !== v.project_id && (
+                      <span style={{ fontWeight: 600, color: "var(--navy)" }}>
+                        {v.project_code}</span>)}
+                  </td>
+                  <td style={{ ...td, maxWidth: 420 }}>
+                    <span style={{ fontWeight: 600 }}>{v.ref}</span>
+                    <span style={{ color: "var(--muted)", fontSize: 12 }}>
+                      {" "}· {v.kind === "OMISSION" ? "Omission" : "Addition"}
+                      {v.billing === "SEPARATE" ? " · claimed on its own" : ""}
+                    </span>
+                    {v.title && (
+                      <div style={{ fontSize: 12, color: "var(--muted)" }}>
+                        {v.title}</div>)}
+                  </td>
+                  <td style={{ ...td, whiteSpace: "nowrap" }}>
+                    <Chip tone={VO_TONE[v.status] || "info"}>
+                      {VO_LABEL[v.status] || v.status}</Chip>
+                    {VO_OPEN.includes(v.status) && v.waiting_days > 0 && (
+                      <div style={{ fontSize: 11.5, color: "var(--muted)",
+                                    marginTop: 2 }}>
+                        {days(v.waiting_days)}</div>)}
+                  </td>
+                  <td style={{ ...td, textAlign: "right", whiteSpace: "nowrap",
+                               fontVariantNumeric: "tabular-nums",
+                               fontWeight: 700,
+                               color: Number(v.amount) < 0
+                                 ? "var(--red-fg)" : "inherit" }}>
+                    {v.currency} {money(v.amount)}</td>
+                  <td style={{ ...td, fontSize: 12.5, whiteSpace: "nowrap" }}>
+                    {v.employer_ref || (v.sent_at ? "" : "—")}
+                    {(v.employer_approved_on || v.sent_at) && (
+                      <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                        {v.employer_approved_on
+                          ? `approved ${day(v.employer_approved_on)}`
+                          : `sent ${day(v.sent_at)}`}</div>)}
+                  </td>
+                </tr>))}
+                </Fragment>))}
+              {sorted.length === 0 && (
+                <tr><td colSpan={5} style={{ ...td, color: "var(--muted)" }}>
+                  No variations{status === "open" ? " in progress"
+                    : status === "all" ? "" : ` "${VO_LABEL[status]}"`}
+                  {term || projectId ? " match this." : "."}</td></tr>)}
+            </tbody>
+          </table>
+        </div>
+        {sorted.length > 0 && (
+          <p style={{ fontSize: 12, color: "var(--muted)", margin: "8px 0 0" }}>
+            {sorted.length} variation{sorted.length === 1 ? "" : "s"}. By
+            site and project, the latest first. An omission is shown as a
+            minus.
           </p>)}
       </section>
     </>

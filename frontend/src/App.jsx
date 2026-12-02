@@ -112,6 +112,8 @@ const IMPORT_CHAIN = ["HO_PURCHASING", "DIRECTOR", "FINANCE", "ADMIN", "QS",
 // added; a PM reads their own sites (the server draws that line).
 const COMMERCIAL = ["QS", "DIRECTOR", "ADMIN", "SIGNATORY", "PM",
                     "ACCOUNTANT"];
+const COMMERCIAL_PAGES = ["commercial", "claims-register",
+                          "variations-register"];
 const NAV_GROUPS = [
   // Not everything in the queue is an approval (DMA issues, MRs to
   // action, payments) — "My Tasks", not "Approvals" (owner, 2026-07-08)
@@ -163,6 +165,7 @@ const NAV_GROUPS = [
     roles: [...COMMERCIAL, "FINANCE"],
     subs: [["commercial", "Commercial Home", COMMERCIAL],
            ["claims-register", "Claims", COMMERCIAL],
+           ["variations-register", "Variations", COMMERCIAL],
            // Offers, before there is a project to put them on. A site PM
            // sees their own site's enquiries — they walked the job (owner
            // 2026-09-08).
@@ -551,6 +554,8 @@ export default function App() {
                        planned_completion: "", pm: "", scope: "" };
   const [projDraft, setProjDraft] = useState(PROJ_EMPTY);
   const [hoPage, setHoPage] = useState("sites");
+  // a tender asked for from the Commercial home's attention list
+  const [tenderToOpen, setTenderToOpen] = useState(null);
   // Set when a payroll run is opened straight from My Tasks. A PM has no
   // Payroll nav entry and can't list runs, but they must be able to reach the
   // one run that is waiting on them (owner 2026-08-12).
@@ -1066,8 +1071,7 @@ export default function App() {
                          : (docView?.mode === "project"
                             || (!docView && hoPage === "procurement-schedule")
                             || (!docView && hoPage === "tenders")
-                            || (!docView && ["commercial", "claims-register"]
-                                  .includes(hoPage)))
+                            || (!docView && COMMERCIAL_PAGES.includes(hoPage)))
                            ? 1500
                          : (!docView && hoPage === "employees")
                            ? 1300
@@ -1653,11 +1657,14 @@ export default function App() {
           {!docView && !openSite
             && [me.role, ...(me.extra_roles || [])]
               .some((r) => COMMERCIAL.includes(r))
-            && ["commercial", "claims-register"].includes(hoPage) && (
+            && COMMERCIAL_PAGES.includes(hoPage) && (
             <ErrorBoundary label="Commercial">
               <CommercialPage
-                view={hoPage === "commercial" ? "home" : "claims"}
+                view={{ commercial: "home", "claims-register": "claims",
+                        "variations-register": "variations" }[hoPage]}
                 onGo={(key) => setHoPage(key)}
+                onOpenTender={(id) => { setTenderToOpen(id);
+                                        setHoPage("tenders"); }}
                 onOpenProject={(id, tab, claimId) => setDocView({
                   mode: "project", projectId: id, tab, claimId })} />
             </ErrorBoundary>
@@ -1667,7 +1674,9 @@ export default function App() {
               .includes(me.role) &&
             hoPage === "tenders" && (
             <ErrorBoundary label="Tenders & Offers">
-              <TendersPage me={me} sites={sites} />
+              <TendersPage me={me} sites={sites}
+                           initialOpenId={tenderToOpen}
+                           onOpened={() => setTenderToOpen(null)} />
             </ErrorBoundary>
           )}
           {!docView && !openSite

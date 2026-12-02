@@ -51,9 +51,13 @@ function dueNote(r) {
   return null;
 }
 
-export default function TendersPage({ me, sites }) {
+export default function TendersPage({ me, sites, initialOpenId, onOpened }) {
   const [rows, setRows] = useState(null);
-  const [open, setOpen] = useState(null);      // tender id being viewed
+  // tender id being viewed — one asked for from the Commercial home opens
+  // straight away, and is then forgotten so the menu does not reopen it
+  const [open, setOpen] = useState(initialOpenId || null);
+  useEffect(() => { if (initialOpenId) onOpened?.(); },
+            []); // eslint-disable-line react-hooks/exhaustive-deps
   const [adding, setAdding] = useState(false);
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [error, setError] = useState(null);
