@@ -4472,6 +4472,142 @@ class TenderDigest(models.Model):
         ordering = ["-id"]
 
 
+def tender_issue_path(instance, filename):
+    # The key is the record's own: the store overwrites a repeated name, and
+    # two revisions of one tender must never share a file.
+    return (f"tender-issues/{instance.tender.document.ref}/"
+            f"{instance.key}-{filename}")
+
+
+class TenderIssue(models.Model):
+    """What one revision of an offer said when it went to the client: its
+    bill line by line, its terms, its money and the pack itself.
+
+    A tender has ONE live bill, and a further price is worked on that same
+    bill. Without this copy an issued revision kept only its total — once the
+    bill moved on, nobody could say what the client had been sent line by
+    line (owner 2026-12-03). The cost columns are kept too, for the house's
+    own comparisons; they are never printed.
+
+    `at_issue` is False where the copy was taken later than the issue — an
+    offer sent before copies were kept, frozen when its next revision was
+    opened or when it was awarded. The bill may have been touched in between,
+    and the screen says so.
+    """
+
+    tender = models.ForeignKey(Tender, on_delete=models.CASCADE,
+                               related_name="issues")
+    revision = models.OneToOneField(DocumentRevision, on_delete=models.PROTECT,
+                                    related_name="tender_issue")
+    key = models.CharField(max_length=32)
+    frozen_at = models.DateTimeField(auto_now_add=True)
+    frozen_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                  blank=True, related_name="+")
+    at_issue = models.BooleanField(default=True)
+    currency = models.CharField(max_length=3, default="USD")
+    lines = models.JSONField(default=list, blank=True)
+    bills = models.JSONField(default=list, blank=True)
+    terms = models.JSONField(default=dict, blank=True)
+    stack = models.JSONField(default=dict, blank=True)
+    pdf = models.FileField(upload_to=tender_issue_path, null=True, blank=True)
+    xlsx = models.FileField(upload_to=tender_issue_path, null=True, blank=True)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class TenderBillCheck(models.Model):
+    """One reading of a tender's bill for what does not add up: quantities
+    that disagree with each other, work measured nowhere, rates out of line,
+    a specification heavier than its use (owner 2026-12-03). The reading
+    writes flags; a person accepts or dismisses each. See core/bill_check.py.
+    """
+
+    tender = models.ForeignKey(Tender, on_delete=models.CASCADE,
+                               related_name="bill_checks")
+    status = models.CharField(max_length=8, default="RUNNING")  # /DONE/FAILED
+    model = models.CharField(max_length=60, blank=True)
+    rev_label = models.CharField(max_length=4, blank=True)
+    started_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    started_at = models.DateTimeField(auto_now_add=True)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    lines_read = models.IntegerField(default=0)
+    summary = models.TextField(blank=True)
+    # What was tested and found to agree — as much a result as the flags.
+    sound = models.JSONField(default=list, blank=True)
+    steps = models.JSONField(default=list, blank=True)   # the lookups it made
+    error = models.TextField(blank=True)
+    input_tokens = models.IntegerField(default=0)
+    output_tokens = models.IntegerField(default=0)
+    cost_usd = models.DecimalField(max_digits=10, decimal_places=4,
+                                   null=True, blank=True)
+
+    class Meta:
+        ordering = ["-id"]
+
+
+class TenderFlag(models.Model):
+    """One thing on a tender's bill worth a second look — the focus list.
+
+    Raised by a plain rule (`source` RULE: a rate with no quantity, a line
+    priced under its cost) or by the model's reading of the bill (CLAUDE).
+    A flag changes nothing by itself: the QS accepts it, dismisses it with a
+    reason, or puts it to the client as a tender query.
+    """
+
+    class Source(models.TextChoices):
+        RULE = "RULE", "Rule"
+        CLAUDE = "CLAUDE", "Bill check"
+
+    class Effect(models.TextChoices):
+        SAVING = "SAVING", "Could lower the offer"
+        RISK = "RISK", "A risk to us"
+        QUERY = "QUERY", "To clear up"
+
+    class Status(models.TextChoices):
+        OPEN = "OPEN", "Open"
+        ACCEPTED = "ACCEPTED", "Accepted"
+        DISMISSED = "DISMISSED", "Dismissed"
+
+    tender = models.ForeignKey(Tender, on_delete=models.CASCADE,
+                               related_name="flags")
+    bill_check = models.ForeignKey(TenderBillCheck, on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="flags")
+    source = models.CharField(max_length=8, choices=Source.choices)
+    # A rule's flag is found again by its key each time the bill is read, so
+    # a decision made on it stays with it. Blank on the model's flags.
+    key = models.CharField(max_length=60, blank=True)
+    kind = models.CharField(max_length=12)
+    effect = models.CharField(max_length=8, choices=Effect.choices,
+                              default=Effect.QUERY)
+    confidence = models.CharField(max_length=6, blank=True)  # HIGH/MEDIUM/LOW
+    title = models.CharField(max_length=200)
+    working = models.TextField(blank=True)    # the arithmetic, shown
+    settle = models.TextField(blank=True)     # what would settle it
+    # The lines it rests on: their ids, and how they read at the time (a
+    # line can be re-priced or removed after the flag was raised).
+    item_ids = models.JSONField(default=list, blank=True)
+    lines = models.JSONField(default=list, blank=True)
+    amount = models.DecimalField(max_digits=14, decimal_places=2, null=True,
+                                 blank=True)        # the money that rides on it
+    amount_basis = models.CharField(max_length=200, blank=True)
+    # The point as a question for the client, where it is one to ask them.
+    question = models.TextField(blank=True)
+    status = models.CharField(max_length=10, choices=Status.choices,
+                              default=Status.OPEN)
+    note = models.TextField(blank=True)
+    decided_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    decided_at = models.DateTimeField(null=True, blank=True)
+    query_item = models.ForeignKey(TenderQueryItem, on_delete=models.SET_NULL,
+                                   null=True, blank=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+
 class Boq(models.Model):
     """A project's Bill of Quantities — the priced contract schedule the QS
     progresses interim claims against. One per project; locked once claiming

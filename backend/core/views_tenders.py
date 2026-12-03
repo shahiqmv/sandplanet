@@ -18,6 +18,17 @@ from . import tenders as svc
 from .audit import audit
 
 
+def _kept(r):
+    """The copy kept of an issued revision, if there is one."""
+    ti = getattr(r, "tender_issue", None)        # none kept for it
+    if ti is None:
+        return None
+    return {"at_issue": ti.at_issue, "frozen_at": ti.frozen_at,
+            "has_pdf": bool(ti.pdf), "has_xlsx": bool(ti.xlsx),
+            "line_count": sum(1 for x in ti.lines
+                              if not x.get("is_heading"))}
+
+
 def _rev(r):
     return {"id": r.id, "rev_label": r.rev_label,
             "issued_at": r.issued_at, "created_at": r.created_at,
@@ -25,7 +36,9 @@ def _rev(r):
             "note": (r.payload or {}).get("note", ""),
             "value": (r.payload or {}).get("value"),
             # The distinction the register exists for.
-            "issued": r.issued_at is not None}
+            "issued": r.issued_at is not None,
+            # what it said when it went: the bill, the terms and the pack
+            "kept": _kept(r) if r.issued_at is not None else None}
 
 
 def _ageing(t, today=None):
@@ -120,7 +133,8 @@ def _row(t, full=False):
             "cost_note": t.cost_note,
             "snapshot": svc.snapshot(t),
             "revisions": [_rev(r) for r in
-                          doc.revisions.select_related("created_by")
+                          doc.revisions.select_related("created_by",
+                                                       "tender_issue")
                           .order_by("id")],
             "events": [{"id": e.id, "kind": e.kind,
                         "kind_label": e.get_kind_display(),
@@ -564,6 +578,100 @@ def tender_submission_xlsx(request, pk):
     resp["Content-Disposition"] = (
         f'attachment; filename="{t.document.ref}-{rev}-submission.xlsx"')
     return resp
+
+
+def _issue(request, pk, rev_id):
+    from .models import TenderIssue
+    t, err = _boq_target(request, pk, writing=False)
+    if err:
+        return None, None, err
+    ti = (TenderIssue.objects.select_related("revision")
+          .filter(tender=t, revision_id=rev_id).first())
+    if ti is None:
+        return None, None, Response(
+            {"detail": "No copy was kept of that revision."}, status=404)
+    return t, ti, None
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def tender_issue(request, pk, rev_id):
+    """What an issued revision said: its bill line by line, its terms and
+    its money, whatever the live bill reads now."""
+    _t, ti, err = _issue(request, pk, rev_id)
+    if err:
+        return err
+    return Response(svc.issue_payload(ti, lines=True))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def tender_issue_file(request, pk, rev_id, kind):
+    """The pack as it went to the client — the file kept at issue, not a
+    fresh print of the bill as it stands today."""
+    from django.http import HttpResponse
+
+    from . import tender_export
+    if kind not in ("pdf", "xlsx"):
+        return Response({"detail": "Not found."}, status=404)
+    t, ti, err = _issue(request, pk, rev_id)
+    if err:
+        return err
+    f = ti.pdf if kind == "pdf" else ti.xlsx
+    if not f:
+        return Response({"detail": (
+            "The pack file was not kept for this revision. Its bill, terms "
+            "and totals were, and can be read on screen.")}, status=404)
+    with f.open("rb") as fh:
+        body = fh.read()
+    name = f"{t.document.ref}-{ti.revision.rev_label}-as-issued.{kind}"
+    if kind == "pdf":
+        resp = HttpResponse(body, content_type="application/pdf")
+        resp["Content-Disposition"] = f'inline; filename="{name}"'
+    else:
+        resp = HttpResponse(body, content_type=tender_export.XLSX)
+        resp["Content-Disposition"] = f'attachment; filename="{name}"'
+    return resp
+
+
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def tender_bill_check(request, pk):
+    """The focus list. GET reads it: where the money is, what the rules
+    find, the last reading and what has been decided. POST has the bill
+    read again."""
+    from . import bill_check as bc
+    t, err = _boq_target(request, pk, writing=request.method == "POST")
+    if err:
+        return err
+    if request.method == "POST":
+        _c, msg = bc.start(t, request.user)
+        if msg:
+            return Response({"detail": msg}, status=400)
+        return Response(bc.payload(t, request.user), status=202)
+    return Response(bc.payload(t, request.user))
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def tender_flag_action(request, pk, flag_id, action):
+    """Accept a flag, dismiss it, open it again, or put it to the client
+    as a tender query."""
+    from . import bill_check as bc
+    t, err = _boq_target(request, pk, writing=True)
+    if err:
+        return err
+    raised = None
+    if action == "query":
+        q, msg = bc.raise_query(t, flag_id, request.data.get("question"),
+                                request.user)
+        raised = q.ref if q else None
+    else:
+        msg = bc.decide(t, flag_id, action, request.data.get("note"),
+                        request.user)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    return Response({**bc.payload(t, request.user), "query_ref": raised})
 
 
 @api_view(["GET"])

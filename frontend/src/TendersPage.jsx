@@ -3,6 +3,7 @@ import Discussion from "./Discussion.jsx";
 import { api, apiDownload, apiUpload } from "./api.js";
 import { PriceLookupButton } from "./PriceLookup.jsx";
 import BoqPanel from "./BoqPanel.jsx";
+import BillCheckPanel from "./BillCheckPanel.jsx";
 import { Btn, Chip, buttonStyle, card, ghostButton, inputStyle, td, th }
   from "./ui.jsx";
 
@@ -417,6 +418,7 @@ const TABS = [
   ["queries", "Queries (TQ)"],
   ["proposal", "Proposal terms"],
   ["boq", "Bill of quantities"],
+  ["check", "Bill check"],
 ];
 
 // The tender's own details — title, client, contact, scope and dates — and
@@ -681,6 +683,10 @@ function TenderDetail({ id, me, sites, onClose }) {
             </p>)}
           <BoqPanel base={`/tenders/${t.id}`} me={me} />
         </div>)}
+      {tab === "check" && (
+        <div style={{ ...card, marginTop: 12 }}>
+          <BillCheckPanel tenderId={t.id} onQueried={load} />
+        </div>)}
       {t?.ref && <Discussion threadKey={`ref:${t.ref}`} me={me} />}
     </div>
   );
@@ -779,6 +785,7 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
           <th style={th}>Rev</th><th style={th}>Priced by</th>
           <th style={{ ...th, textAlign: "right" }}>Value</th>
           <th style={th}>State</th><th style={th}>Note</th>
+          <th style={th}>As issued</th>
         </tr></thead>
         <tbody>
           {(t.revisions || []).map((r) => (
@@ -797,6 +804,8 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
                   : <Chip tone="info">Internal</Chip>}</td>
               <td style={{ ...td, color: "var(--muted)" }}>
                 {r.note || "—"}</td>
+              <td style={{ ...td, fontSize: 12.5 }}>
+                <Kept t={t} r={r} /></td>
             </tr>))}
         </tbody>
       </table>
@@ -888,6 +897,43 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
         && DETAIL_ROLES.includes(me?.role) && (
         <Reopen t={t} busy={busy} act={act} />)}
     </>
+  );
+}
+
+/* What an issued revision said, kept apart from the live bill (owner
+ * 2026-12-03). A further price is worked on the same bill, so without the
+ * copy the first offer could not be read back once the second was priced.
+ * The files are the pack as it went; a copy taken later than the issue says
+ * so, because the bill may have been touched in between. */
+function Kept({ t, r }) {
+  const [err, setErr] = useState(null);
+  if (!r.issued) return <span style={{ color: "var(--muted)" }}>—</span>;
+  const k = r.kept;
+  if (!k) {
+    return (
+      <span style={{ color: "var(--muted)" }}
+            title="This offer went out before copies were kept. One is taken when its next revision is opened, or when it is awarded.">
+        not kept yet</span>);
+  }
+  const base = `/tenders/${t.id}/issues/${r.id}`;
+  return (
+    <span>
+      {k.has_pdf
+        ? <a href={`/api/v1${base}/pack.pdf`} target="_blank"
+             rel="noreferrer">Pack (PDF)</a>
+        : <span style={{ color: "var(--muted)" }}
+                title="The bill, terms and totals were kept; the pack file was not.">
+            {k.line_count} lines kept</span>}
+      {k.has_xlsx && (
+        <> · <a href="#" onClick={(e) => { e.preventDefault(); setErr(null);
+               apiDownload(`${base}/pack.xlsx`)
+                 .catch((x) => setErr(x.message)); }}>Excel</a></>)}
+      {!k.at_issue && (
+        <div style={{ fontSize: 11, color: "#7a5b12" }}
+             title="This offer went out before copies were kept. The copy shows the bill as it stood on this date, which may differ from what was sent if the bill was edited in between.">
+          as the bill stood on {day(k.frozen_at)}</div>)}
+      {err && <div style={{ color: "#c0392b", fontSize: 11.5 }}>{err}</div>}
+    </span>
   );
 }
 

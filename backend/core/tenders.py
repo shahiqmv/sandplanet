@@ -337,6 +337,11 @@ def add_revision(t, data, actor):
         n = int((cur.rev_label or "R0")[1:]) + 1 if cur else 0
     except (TypeError, ValueError):
         n = doc.revisions.count()
+    # The further price is worked on the same bill. What the issued revision
+    # said is kept first — an offer sent before copies were kept gets its
+    # copy here, at the last moment the bill still reads as it was sent.
+    if cur is not None:
+        freeze(t, cur, actor, at_issue=False)
     doc.revisions.update(is_current=False)
     rev = DocumentRevision.objects.create(
         document=doc, rev_label=f"R{n}", created_by=actor,
@@ -758,7 +763,157 @@ def issue_revision(t, data, actor):
     audit("tender", t.id, "TENDER_ISSUED", actor=actor,
           detail={"ref": doc.ref, "rev": rev.rev_label,
                   "currency": t.currency})
+    # What went to the client, kept as it went: the bill, the terms, the
+    # money and the pack. Taken last, so the pack prints as issued.
+    freeze(t, rev, actor)
     return None
+
+
+# ---- what an issued offer said ------------------------------------------
+#
+# A tender has one live bill and every further price is worked on it, so an
+# issued revision used to keep its total and nothing else: once the bill
+# moved on, what the client had been sent could not be read back line by
+# line. Each issue now leaves a copy — the lines (with the cost behind them,
+# for the house), the terms, the money, and the pack as a file (owner
+# 2026-12-03).
+
+def _s(v):
+    return None if v is None else str(v)
+
+
+def _plain(v):
+    """A money structure as JSON keeps it: decimals as text."""
+    if isinstance(v, Decimal):
+        return str(v)
+    if isinstance(v, dict):
+        return {k: _plain(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    return v
+
+
+def issue_lines(t, boq=None):
+    """The bill as it stands, line by line, as plain values. On an MVR offer
+    priced in USD each line carries the rufiyaa rate and amount it prints
+    beside the dollar pair."""
+    boq = boq if boq is not None else boq_for(t)
+    if boq is None:
+        return []
+    rate = offer_rate(t)
+    out = []
+    for it in boq.items.all().order_by("sort_order", "id"):
+        row = {"id": it.id, "section": it.section, "item_code": it.item_code,
+               "description": it.description, "unit": it.unit,
+               "qty": _s(it.qty), "rate_supply": _s(it.rate_supply),
+               "rate_install": _s(it.rate_install),
+               "rate": _s(it.rate_total), "amount": _s(it.amount),
+               "is_heading": it.is_heading, "is_discount": it.is_discount,
+               "price_note": it.price_note,
+               # the house's side — never printed
+               "unit_cost": _s(it.unit_cost),
+               "markup_percent": _s(it.markup_percent),
+               "labour_cost": _s(it.labour_cost),
+               "labour_markup_percent": _s(it.labour_markup_percent)}
+        if rate is not None:
+            m = line_money(it, rate)
+            row["offer_rate"] = _s(m["rate"])
+            row["offer_amount"] = _s(m["amount"])
+        out.append(row)
+    return out
+
+
+def issue_terms(t):
+    """The terms the offer went out on."""
+    return {"validity_days": t.validity_days,
+            "duration_days": t.duration_days,
+            "payment_terms": t.payment_terms,
+            "client_provides": t.client_provides,
+            "exclusions": t.exclusions, "variations": t.variations,
+            "warranty_terms": t.warranty_terms,
+            "extra_terms": t.extra_terms or [],
+            "by_client": _as_list(by_client_entries(t)),
+            "currency": t.currency, "usd_shown": t.usd_shown,
+            "offer_rate": _s(t.offer_rate),
+            "gst_percent": _s(t.gst_percent),
+            "submit_our_format": t.submit_our_format}
+
+
+def freeze(t, rev, actor=None, at_issue=True):
+    """Keep what this revision said. Once only: a revision that already has
+    its copy keeps the one it has. Returns the copy, or None where there is
+    nothing to keep (a revision never issued).
+
+    The pack files are a convenience on top of the record — if the PDF engine
+    is not there the lines, terms and money are kept all the same, and the
+    issue is never held up for a file."""
+    import uuid
+
+    from django.core.files.base import ContentFile
+
+    from .models import TenderIssue
+    if rev is None or rev.issued_at is None:
+        return None
+    kept = TenderIssue.objects.filter(revision=rev).first()
+    if kept is not None:
+        return kept
+    boq = boq_for(t)
+    bills, bill_total = _bills(boq, offer_rate(t))
+    bill_usd = (sum((b["amount_usd"] for b in bills), Decimal("0"))
+                if offer_rate(t) is not None else None)
+    ti = TenderIssue(
+        tender=t, revision=rev, key=uuid.uuid4().hex, frozen_by=actor,
+        at_issue=at_issue, currency=t.currency,
+        lines=issue_lines(t, boq), bills=_plain(bills),
+        terms=issue_terms(t),
+        stack=_plain({**money_stack(t, bill_total, bill_usd),
+                      "bill_total": bill_total,
+                      "value": (rev.payload or {}).get("value")}))
+    ti.save()
+    # The pack prints the CURRENT revision, so the files are only taken
+    # while this one still is.
+    if t.document.current_revision_id == rev.id:
+        name = f"{t.document.ref}-{rev.rev_label}"
+        try:
+            from .views_commercial import pdf_bytes
+            ti.pdf.save(f"{name}.pdf", ContentFile(pdf_bytes(
+                "pdf/tender_submission.html", submission_context(t))),
+                save=False)
+        except Exception:                        # the engine, or a bad page
+            import logging
+            logging.getLogger("tenders").exception(
+                "Could not keep the pack PDF of %s", name)
+        try:
+            from . import tender_export
+            ti.xlsx.save(f"{name}.xlsx",
+                         ContentFile(tender_export.pack_workbook(t)),
+                         save=False)
+        except Exception:
+            import logging
+            logging.getLogger("tenders").exception(
+                "Could not keep the pack workbook of %s", name)
+        ti.save(update_fields=["pdf", "xlsx"])
+    audit("tender", t.id, "TENDER_ISSUE_KEPT", actor=actor,
+          detail={"ref": t.document.ref, "rev": rev.rev_label,
+                  "lines": len(ti.lines), "at_issue": at_issue,
+                  "pdf": bool(ti.pdf), "xlsx": bool(ti.xlsx)})
+    return ti
+
+
+def issue_payload(ti, lines=False):
+    """A kept offer for the screen. The lines only when asked for — a long
+    bill is several hundred rows."""
+    if ti is None:
+        return None
+    out = {"id": ti.id, "rev_label": ti.revision.rev_label,
+           "issued_at": ti.revision.issued_at, "frozen_at": ti.frozen_at,
+           "at_issue": ti.at_issue, "currency": ti.currency,
+           "line_count": sum(1 for r in ti.lines if not r.get("is_heading")),
+           "has_pdf": bool(ti.pdf), "has_xlsx": bool(ti.xlsx),
+           "bills": ti.bills, "stack": ti.stack, "terms": ti.terms}
+    if lines:
+        out["lines"] = ti.lines
+    return out
 
 
 def boq_for(t):
@@ -791,6 +946,11 @@ def award_to_project(t, data, actor):
     )
     boq = boq_for(t)
     converted = None
+    cur = t.document.current_revision
+    if boq is not None and cur is not None and cur.issued_at is not None:
+        # The bill is about to leave the tender for the project, where it
+        # will be claimed against and varied. The offer keeps its own copy.
+        freeze(t, cur, actor, at_issue=False)
     if boq is not None:
         rate = offer_rate(t)
         if rate is not None:
