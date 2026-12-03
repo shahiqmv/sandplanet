@@ -359,6 +359,7 @@ export default function BoqPanel({ projectId, project, me, base }) {
       ) : (
         <>
           <BillSummary boq={boq} />
+          <VeAccepted boq={boq} />
           <BoqTable boq={boq} working={onTender}
                     onWork={canEdit || onTender ? setWorkItem : null} />
           {workItem && (
@@ -677,6 +678,72 @@ function BoqUnitReview({ projectId, draft, currency, onDone }) {
   );
 }
 
+// A line priced on a value-engineering option says so (owner 2026-12-03):
+// on the tender while the option is in force, and on the project's bill
+// afterwards, where it tells whoever approves or buys the material that the
+// awarded price rests on the alternative, not on the original item.
+function VeNote({ it }) {
+  if (!it.ve_note) return null;
+  return (
+    <div style={{ marginTop: 2 }}>
+      <span title="This line is priced on a value-engineering option"
+            style={{ fontSize: 10.5, fontWeight: 700, color: "var(--sp-navy)",
+                     border: "1px solid var(--sp-navy)", borderRadius: 3,
+                     padding: "0 5px", whiteSpace: "normal" }}>
+        {it.ve_note}</span>
+    </div>);
+}
+
+// The alternatives a job was awarded on, above its bill. They came over with
+// the offer: each is what the client agreed to in place of the original, and
+// the material approvals and orders for those lines follow it.
+function VeAccepted({ boq }) {
+  const rows = boq.ve_accepted || [];
+  if (!rows.length) return null;
+  const go = (id) => document.getElementById(`boq-line-${id}`)
+    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+  return (
+    <div style={{ margin: "4px 0 16px", border: "1px solid var(--line)",
+                  borderRadius: 10, padding: "10px 12px" }}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: "var(--sp-navy)" }}>
+        Awarded on these value-engineering alternatives</div>
+      <div style={{ fontSize: 12, color: "var(--muted)", margin: "2px 0 8px" }}>
+        The contract price rests on them. Material approvals and orders for
+        these lines follow the alternative, not the original item.</div>
+      {rows.map((o) => (
+        <div key={o.id} style={{ fontSize: 12.5, padding: "6px 0",
+                                 borderTop: "1px solid var(--line)" }}>
+          <strong style={{ fontFamily: "var(--font-mono)" }}>{o.label}</strong>
+          {" "}<strong>{o.title}</strong>
+          <span style={{ color: "var(--muted)" }}> · {o.kind_label} ·{" "}
+            {o.outcome} · {o.tender_ref}</span>
+          {o.description && <div>{o.description}</div>}
+          {o.implication && (
+            <div><span style={{ color: "var(--muted)" }}>Client gave up: </span>
+              {o.implication}</div>)}
+          {(o.evidence || o.quote) && (
+            <div style={{ color: "var(--muted)" }}>Figures from:{" "}
+              {[o.quote && `quote ${o.quote.supplier}`
+                  + (o.quote.reference ? ` (${o.quote.reference})` : ""),
+                o.evidence].filter(Boolean).join(" · ")}</div>)}
+          {o.lines.map((l) => (
+            <div key={l.item_code + l.now} style={{ marginTop: 2 }}>
+              <button onClick={() => l.item_id && go(l.item_id)}
+                      style={{ background: "none", border: 0, padding: 0,
+                               cursor: "pointer", color: "var(--sp-navy)",
+                               fontFamily: "var(--font-mono)", fontSize: 12 }}>
+                {l.item_code || "line"}</button>{" "}
+              {l.now !== l.was ? <>{l.was} → <b>{l.now}</b></> : l.now}
+              {Number(l.now_qty) !== Number(l.was_qty) && (
+                <span style={{ color: "var(--muted)" }}>
+                  {" "}· {Number(l.was_qty)} → {Number(l.now_qty)} {l.unit}
+                </span>)}
+            </div>))}
+        </div>))}
+    </div>
+  );
+}
+
 // The bills and what each comes to, above the lines. A long bill showed one
 // grand total at the foot of several hundred lines, and nothing to say where
 // the money sits (owner 2026-12-02). Grouped by the server the same way the
@@ -813,7 +880,8 @@ function BoqTable({ boq, working, onWork }) {
             // No price of its own: the line is answered where the money goes.
             <tr key={it.id} id={`boq-line-${it.id}`}>
               <td style={td}>{it.item_code}</td>
-              <td style={{ ...td, whiteSpace: "pre-wrap" }}>{it.description}</td>
+              <td style={{ ...td, whiteSpace: "pre-wrap" }}>{it.description}
+                <VeNote it={it} /></td>
               <td style={td}>{it.unit}</td>
               <td style={{ ...td, textAlign: "right" }}>
                 {it.qty != null ? fmt(it.qty) : ""}</td>
@@ -826,7 +894,8 @@ function BoqTable({ boq, working, onWork }) {
           ) : (
             <tr key={it.id} id={`boq-line-${it.id}`}>
               <td style={td}>{it.item_code}</td>
-              <td style={{ ...td, whiteSpace: "pre-wrap" }}>{it.description}</td>
+              <td style={{ ...td, whiteSpace: "pre-wrap" }}>{it.description}
+                <VeNote it={it} /></td>
               <td style={td}>{it.unit}</td>
               <td style={{ ...td, textAlign: "right" }}>
                 {it.qty != null ? fmt(it.qty) : ""}</td>

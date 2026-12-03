@@ -4509,6 +4509,8 @@ class TenderIssue(models.Model):
     bills = models.JSONField(default=list, blank=True)
     terms = models.JSONField(default=dict, blank=True)
     stack = models.JSONField(default=dict, blank=True)
+    # The value-engineering options this revision carried, as they stood.
+    ve = models.JSONField(default=dict, blank=True)
     pdf = models.FileField(upload_to=tender_issue_path, null=True, blank=True)
     xlsx = models.FileField(upload_to=tender_issue_path, null=True, blank=True)
 
@@ -4606,6 +4608,153 @@ class TenderFlag(models.Model):
 
     class Meta:
         ordering = ["id"]
+
+
+def tender_ve_path(instance, filename):
+    # unique per upload: the store overwrites a repeated name
+    import uuid
+    return (f"tender-ve/{instance.tender.document.ref}/"
+            f"{uuid.uuid4().hex}-{filename}")
+
+
+class TenderVeRound(models.Model):
+    """One round of value engineering on an offer: the client came back on
+    an issued price asking for a cheaper one (owner 2026-12-03).
+
+    The round opens the next revision — the PROPOSAL — on the same bill, and
+    carries the options worked on it. Options the QS includes are in that
+    revision's price; the others are offered for the client to choose, each
+    with its saving. Once the client has answered, the accepted ones are
+    applied and a FINAL revision goes through the gate again. Where every
+    option is included there is nothing to choose and the proposal is the
+    final offer. See core/value_engineering.py.
+    """
+
+    tender = models.ForeignKey(Tender, on_delete=models.CASCADE,
+                               related_name="ve_rounds")
+    number = models.PositiveIntegerField(default=1)
+    # the offer the client came back on, as it was issued
+    base = models.ForeignKey(TenderIssue, on_delete=models.PROTECT,
+                             related_name="ve_rounds")
+    revision = models.OneToOneField(DocumentRevision, on_delete=models.PROTECT,
+                                    related_name="ve_round")
+    final_revision = models.OneToOneField(
+        DocumentRevision, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="ve_final_round")
+    requested_on = models.DateField(null=True, blank=True)
+    client_ref = models.CharField(max_length=120, blank=True)
+    target_saving = models.DecimalField(max_digits=14, decimal_places=2,
+                                        null=True, blank=True)
+    note = models.TextField(blank=True)          # what the client asked for
+    conditions = models.TextField(blank=True)    # printed on the proposal
+    # the client's answer: their letter, its reference and date
+    decision_ref = models.CharField(max_length=120, blank=True)
+    decision_date = models.DateField(null=True, blank=True)
+    client_letter = models.FileField(upload_to=tender_ve_path, null=True,
+                                     blank=True)
+    client_letter_name = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+
+class TenderVeOption(models.Model):
+    """One value-engineering option — VE-01, VE-02… — a change to named
+    lines of the bill with the saving it gives the client, what the client
+    gives up for it, and where the new figure comes from.
+
+    `saving` is what the client sees, in the offer's currency. The cost side
+    (`cost_saving`, `priced_saving`) is the house's, in the bill's currency,
+    and never prints.
+    """
+
+    class Kind(models.TextChoices):
+        MATERIAL = "MATERIAL", "Alternative material"
+        SPEC = "SPEC", "Specification"
+        METHOD = "METHOD", "Method of work"
+        REMEASURE = "REMEASURE", "Quantity re-measured"
+        SCOPE = "SCOPE", "Scope"
+        COMMERCIAL = "COMMERCIAL", "Commercial"
+        OTHER = "OTHER", "Other"
+
+    class Mode(models.TextChoices):
+        INCLUDED = "INCLUDED", "Included in the revised price"
+        CHOICE = "CHOICE", "For the client to choose"
+
+    class Status(models.TextChoices):
+        LIVE = "LIVE", "In the proposal"
+        DROPPED = "DROPPED", "Dropped"
+
+    class Decision(models.TextChoices):
+        PENDING = "PENDING", "Awaiting the client"
+        ACCEPTED = "ACCEPTED", "Accepted"
+        DECLINED = "DECLINED", "Declined"
+
+    round = models.ForeignKey(TenderVeRound, on_delete=models.CASCADE,
+                              related_name="options")
+    number = models.PositiveIntegerField()         # VE-01… within the tender
+    title = models.CharField(max_length=200)
+    kind = models.CharField(max_length=12, choices=Kind.choices,
+                            default=Kind.MATERIAL)
+    description = models.TextField(blank=True)     # what is proposed — prints
+    implication = models.TextField(blank=True)     # what the client gives up
+    evidence = models.TextField(blank=True)        # where the figure is from
+    quote = models.ForeignKey(TenderQuote, on_delete=models.SET_NULL,
+                              null=True, blank=True, related_name="ve_options")
+    flag = models.ForeignKey(TenderFlag, on_delete=models.SET_NULL, null=True,
+                             blank=True, related_name="ve_options")
+    mode = models.CharField(max_length=8, choices=Mode.choices,
+                            default=Mode.CHOICE)
+    status = models.CharField(max_length=8, choices=Status.choices,
+                              default=Status.LIVE)
+    drop_reason = models.TextField(blank=True)
+    # whether its lines are written on the live bill at this moment
+    applied = models.BooleanField(default=False)
+    saving = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    priced_saving = models.DecimalField(max_digits=16, decimal_places=3,
+                                        default=0)
+    cost_saving = models.DecimalField(max_digits=16, decimal_places=3,
+                                      null=True, blank=True)
+    decision = models.CharField(max_length=8, choices=Decision.choices,
+                                default=Decision.PENDING)
+    decided_on = models.DateField(null=True, blank=True)
+    decision_note = models.TextField(blank=True)
+    decided_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["number", "id"]
+
+    @property
+    def label(self):
+        return f"VE-{self.number:02d}"
+
+
+class TenderVeLine(models.Model):
+    """One bill line an option changes: how the line read before (`was`) and
+    how the option would have it read (`now`) — description, unit, quantity,
+    the two rates, the two costs and their markups, as text. The line itself
+    is only written while the option is in force; `was` is what puts it back.
+    """
+
+    option = models.ForeignKey(TenderVeOption, on_delete=models.CASCADE,
+                               related_name="lines")
+    item = models.ForeignKey("BoqItem", on_delete=models.SET_NULL, null=True,
+                             blank=True, related_name="ve_lines")
+    sort_order = models.IntegerField(default=0)
+    item_code = models.CharField(max_length=30, blank=True)
+    section = models.CharField(max_length=120, blank=True)
+    was = models.JSONField(default=dict, blank=True)
+    now = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["sort_order", "id"]
 
 
 class Boq(models.Model):
@@ -4750,6 +4899,11 @@ class BoqItem(models.Model):
     # 2026-11-29).
     price_note = models.CharField(max_length=10, blank=True,
                                   choices=PriceNote.choices)
+    # The value-engineering option this line is priced on — "VE-02 · LED
+    # fittings in place of fluorescent". Set while the option is in force on
+    # the bill and carried to the project with the line, so whoever buys or
+    # approves the material knows the awarded price rests on the alternative.
+    ve_note = models.CharField(max_length=255, blank=True)
 
     class Meta:
         ordering = ["sort_order", "id"]

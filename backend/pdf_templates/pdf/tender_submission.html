@@ -129,6 +129,40 @@
   /* six money columns: material, labour and amount in two currencies */
   .bill.compact th { font-size: 6.4pt; padding: 3pt 3pt; letter-spacing: .2pt; }
   .bill.compact td { font-size: 7pt; padding: 2pt 3pt; }
+  .cover .subkind { font-size: 9.5pt; letter-spacing: 1.4pt; font-weight: 600;
+                    text-transform: uppercase; color: #5B6672; margin-top: 7pt; }
+  /* value engineering: how the price came down, and the options */
+  .vetag { display: inline-block; font-size: 6.5pt; font-weight: 700;
+           letter-spacing: .3pt; color: {% brand "primary" %};
+           border: .8pt solid {% brand "primary" %}; border-radius: 2pt;
+           padding: 0 2.5pt; margin-left: 3pt; white-space: nowrap; }
+  .veopt { margin-top: 10pt; border: 1pt solid #C9D9E5;
+           page-break-inside: avoid; }
+  .veopt .hd { background: #F6F9FC; padding: 4pt 6pt;
+               border-bottom: 1pt solid #C9D9E5; }
+  .veopt .hd table { width: 100%; border-collapse: collapse; }
+  .veopt .hd td { padding: 0; vertical-align: top; font-size: 9.5pt; }
+  .veopt .no { font-weight: 700; color: {% brand "primary" %}; width: 44pt; }
+  .veopt .ttl { font-weight: 600; color: #1A2530; }
+  .veopt .kd { font-size: 7.5pt; color: #5B6672; font-weight: 400; }
+  .veopt .sv { text-align: right; font-weight: 700; white-space: nowrap;
+               width: 120pt; }
+  .veopt .bd { padding: 4pt 6pt; font-size: 8.5pt; line-height: 1.45; }
+  .veopt .bd .k { font-weight: 600; color: {% brand "primary" %}; }
+  table.vel { width: 100%; border-collapse: collapse; }
+  table.vel th { font-size: 6.8pt; text-transform: uppercase;
+                 letter-spacing: .3pt; color: #5B6672; text-align: left;
+                 padding: 2.5pt 4pt; border-top: 1pt solid #EAF1F6;
+                 border-bottom: 1pt solid #EAF1F6; background: #FBFCFD; }
+  table.vel td { font-size: 7.8pt; padding: 2.5pt 4pt; vertical-align: top;
+                 border-bottom: 1pt solid #EAF1F6; }
+  table.vel th.n, table.vel td.n { text-align: right; white-space: nowrap; }
+  table.vel td .prop { color: {% brand "primary" %}; }
+  .veopt .st { padding: 4pt 6pt; font-size: 8.5pt; font-weight: 600;
+               border-top: 1pt solid #C9D9E5; }
+  .box { display: inline-block; width: 8pt; height: 8pt;
+         border: 1pt solid #1A2530; vertical-align: -1pt;
+         margin: 0 3pt 0 10pt; }
 </style>
 </head>
 <body>
@@ -138,8 +172,9 @@
 
 {# ---- Cover ---- #}
 <div class="cover">
-  <div class="kind">Bill of Quantities and Commercial Proposal</div>
+  <div class="kind">{{ pack_title|default:"Bill of Quantities and Commercial Proposal" }}</div>
   <div class="kind-rule"></div>
+  {% if pack_subtitle %}<div class="subkind">{{ pack_subtitle }}</div>{% endif %}
 
   <div class="subject">{{ tender.title }}{% if site %} at {{ site.name }}, Maldives{% endif %}</div>
 
@@ -287,6 +322,109 @@
   </div>
 </div>
 
+{# ---- Value engineering: how the price came down, and the options ---- #}
+{% if ve %}
+<div class="page2">
+  <div class="secttitle">Value Engineering{% if ve.final %} — Reconciliation{% else %} Proposal{% endif %}</div>
+  <div class="sect-rule"></div>
+  <div class="strap"><span class="mono">{{ ref }}</span> &nbsp;|&nbsp; {{ rev_label }}
+    &nbsp;|&nbsp; on offer {{ ve.base_rev }}{% if ve.client_ref %}
+    &nbsp;|&nbsp; your reference {{ ve.client_ref }}{% endif %}{% if ve.final and ve.decision_ref %}
+    &nbsp;|&nbsp; your answer {{ ve.decision_ref }}{% endif %}<br>
+    Amounts in {{ ve.currency }}, on the bill's totals — before any discount,
+    provisional sums and GST, which are set out in the Final Summary.</div>
+
+  <table class="sum">
+    <thead><tr><th>How this price is reached</th>
+      <th class="n" style="width:120pt;">Amount ({{ ve.currency }})</th></tr></thead>
+    <tbody>
+      {% for r in ve.rows %}
+        <tr{% if r.strong %} class="tot"{% endif %}><td>{{ r.label }}</td>
+            <td class="n">{{ r.amount }}</td></tr>
+      {% endfor %}
+      {% for r in ve.after %}
+        <tr{% if r.strong %} class="sub"{% endif %}><td>{{ r.label }}</td>
+            <td class="n">{{ r.amount }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+
+  <div class="secttitle" style="margin-top:14pt; font-size:11pt;">Schedule of options</div>
+  <div class="sect-rule"></div>
+  {% for o in ve.options %}
+  <div class="veopt">
+    <div class="hd"><table><tr>
+      <td class="no">{{ o.label }}</td>
+      <td class="ttl">{{ o.title }} <span class="kd">&nbsp;{{ o.kind }}</span></td>
+      <td class="sv">Saving {{ ve.currency }} {{ o.saving }}</td>
+    </tr></table></div>
+    {% if o.description or o.implication %}
+    <div class="bd">
+      {% if o.description %}<div>{{ o.description|linebreaksbr }}</div>{% endif %}
+      {% if o.implication %}<div style="margin-top:2pt;"><span class="k">What changes for you:</span> {{ o.implication|linebreaksbr }}</div>{% endif %}
+    </div>
+    {% endif %}
+    {% if o.lines %}
+    <table class="vel">
+      <thead><tr>
+        <th style="width:34pt;">Item</th><th>Description</th>
+        <th style="width:26pt;">Unit</th>
+        <th class="n" style="width:42pt;">Qty</th>
+        <th class="n" style="width:46pt;">Rate</th>
+        <th class="n" style="width:58pt;">Amount</th>
+        <th class="n" style="width:42pt;">New qty</th>
+        <th class="n" style="width:46pt;">New rate</th>
+        <th class="n" style="width:58pt;">New amount</th>
+      </tr></thead>
+      <tbody>
+        {% for l in o.lines %}
+        <tr>
+          <td class="mono">{{ l.item_code }}</td>
+          <td>{{ l.description }}{% if l.proposed %}<div class="prop">Proposed: {{ l.proposed }}</div>{% endif %}</td>
+          <td>{{ l.unit }}</td>
+          <td class="n">{{ l.was.qty }}</td><td class="n">{{ l.was.rate }}</td>
+          <td class="n">{{ l.was.amount }}</td>
+          <td class="n">{{ l.now.qty }}</td><td class="n">{{ l.now.rate }}</td>
+          <td class="n">{{ l.now.amount }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    <div class="st">
+      {% if o.state_key == "choice" %}Your decision:<span class="box"></span>Accept<span class="box"></span>Decline
+      {% else %}{{ o.state }}{% endif %}
+    </div>
+  </div>
+  {% endfor %}
+
+  {# the conditions and the client's signature stay on one page #}
+  <div class="ackblock">
+  {% if ve.conditions %}
+  <div class="secttitle" style="margin-top:14pt; font-size:11pt;">Conditions of the options</div>
+  <div class="sect-rule"></div>
+  <table class="terms">
+    {% for c in ve.conditions %}
+      <tr><td style="width:16pt; color:#5B6672;">{{ forloop.counter }}</td><td>{{ c }}</td></tr>
+    {% endfor %}
+  </table>
+  {% endif %}
+
+  {% if ve.has_choice %}
+  <div style="margin-top:12pt;">
+    <div class="strap">Please mark each option offered for your choice and
+      return this schedule signed. The final offer will be issued on the
+      options accepted.</div>
+    <div class="ack-for">For {{ tender.client_name }}</div>
+    <div class="ack-row">Name: <span class="ack-line"></span> &nbsp;&nbsp;
+      Signature: <span class="ack-line"></span> &nbsp;&nbsp;
+      Date: <span class="ack-line" style="width:80pt;"></span></div>
+  </div>
+  {% endif %}
+  </div>
+</div>
+{% endif %}
+
 {# ---- The bill, where it is ours to send ---- #}
 {% if our_bill and boq %}
 <div class="page2">
@@ -310,7 +448,7 @@
         {% else %}
           <tr{% if it.is_note %} class="note"{% endif %}>
             <td class="mono">{{ it.item_code }}</td>
-            <td>{{ it.description|linebreaksbr }}</td>
+            <td>{{ it.description|linebreaksbr }}{% if it.ve_tag %}<span class="vetag">{{ it.ve_tag }}</span>{% endif %}</td>
             <td>{{ it.unit }}</td>
             <td class="n">{{ it.qty }}</td>
             {% for c in it.cells %}<td class="n">{{ c }}</td>{% endfor %}

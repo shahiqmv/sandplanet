@@ -406,6 +406,12 @@ def send_for_approval(t, data, actor):
     if t.usd_shown and not t.is_dual:
         return ("Enter the exchange rate for this offer before sending it "
                 "up — the rufiyaa figures are worked from it.")
+    # A value-engineering revision goes up with its options finished: each
+    # with its lines and with where its figures come from.
+    from . import value_engineering
+    msg = value_engineering.ready_for_approval(t)
+    if msg:
+        return msg
     from django.utils import timezone
     rev.payload = {**(rev.payload or {}), "value": str(value),
                    "currency": t.currency,
@@ -786,6 +792,8 @@ def _plain(v):
     """A money structure as JSON keeps it: decimals as text."""
     if isinstance(v, Decimal):
         return str(v)
+    if isinstance(v, date):                  # and a datetime, which is one
+        return v.isoformat()
     if isinstance(v, dict):
         return {k: _plain(x) for k, x in v.items()}
     if isinstance(v, (list, tuple)):
@@ -865,7 +873,7 @@ def freeze(t, rev, actor=None, at_issue=True):
         tender=t, revision=rev, key=uuid.uuid4().hex, frozen_by=actor,
         at_issue=at_issue, currency=t.currency,
         lines=issue_lines(t, boq), bills=_plain(bills),
-        terms=issue_terms(t),
+        terms=issue_terms(t), ve=_kept_ve(t, rev),
         stack=_plain({**money_stack(t, bill_total, bill_usd),
                       "bill_total": bill_total,
                       "value": (rev.payload or {}).get("value")}))
@@ -898,6 +906,11 @@ def freeze(t, rev, actor=None, at_issue=True):
                   "lines": len(ti.lines), "at_issue": at_issue,
                   "pdf": bool(ti.pdf), "xlsx": bool(ti.xlsx)})
     return ti
+
+
+def _kept_ve(t, rev):
+    from . import value_engineering
+    return value_engineering.kept(t, rev)
 
 
 def issue_payload(ti, lines=False):
@@ -1407,7 +1420,14 @@ def snapshot(t):
         "queries_asked": items.count(),
         "queries_answered": sum(1 for i in items if i.is_answered),
         "digest_read": t.digests.filter(status="DONE").exists(),
+        # a value-engineering revision: its options, and the margin with them
+        "ve": _ve_approval(t),
     }
+
+
+def _ve_approval(t):
+    from . import value_engineering
+    return value_engineering.approval(t)
 
 
 def _money(v):
@@ -1614,6 +1634,11 @@ def submission_context(t):
         return d.strftime("%d %B %Y") if d else ""
 
     names = signoff(t)
+    # A value-engineering revision prints its options and how the price came
+    # down from the offer before it; its changed lines are marked on the bill.
+    from . import value_engineering
+    ve = value_engineering.pack_context(t)
+    ve_tags = (ve or {}).get("tags") or {}
     terms = [
         ("Offer validity", f"{t.validity_days} days from the date of issue"),
         ("Project duration",
@@ -1673,6 +1698,7 @@ def submission_context(t):
             "item_code": it.item_code, "description": it.description,
             "unit": it.unit,
             "qty": (f"{it.qty:,}" if it.qty is not None else ""),
+            "ve_tag": ve_tags.get(it.id, ""),
             **_line_fmt(it, rate, split),
         } for it in boq.items.all().order_by("sort_order", "id")]
             if boq is not None else []),
@@ -1704,6 +1730,12 @@ def submission_context(t):
         "our_sign": signed_for_company(t),
         "issued_on": rev.issued_at if rev else None,
         "our_bill": t.submit_our_format,
+        "ve": ve,
+        "pack_title": ("Value Engineering Proposal"
+                       if ve and not ve["final"]
+                       else "Bill of Quantities and Commercial Proposal"),
+        "pack_subtitle": ("Final offer after value engineering"
+                          if ve and ve["final"] else ""),
     }
 
 

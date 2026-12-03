@@ -283,6 +283,8 @@ urlpatterns = [
          name="tender-assignees"),
     path("tenders/price-help", tenders_api.price_help,
          name="tender-price-help"),
+    path("tenders/ve-library", tenders_api.tender_ve_library,
+         name="tender-ve-library"),
     path("tenders/<int:pk>", tenders_api.tender_detail, name="tender-detail"),
     # The offer's priced bill — the same BOQ the project will inherit. These
     # must precede the catch-all action route below or "boq" is read as one.
@@ -317,6 +319,18 @@ urlpatterns = [
          name="tender-bill-check"),
     path("tenders/<int:pk>/flags/<int:flag_id>/<str:action>",
          tenders_api.tender_flag_action, name="tender-flag-action"),
+    path("tenders/<int:pk>/ve", tenders_api.tender_ve, name="tender-ve"),
+    path("tenders/<int:pk>/ve/rounds/<int:round_id>",
+         tenders_api.tender_ve_round, name="tender-ve-round"),
+    path("tenders/<int:pk>/ve/rounds/<int:round_id>/options",
+         tenders_api.tender_ve_options, name="tender-ve-options"),
+    path("tenders/<int:pk>/ve/rounds/<int:round_id>/options/<int:option_id>"
+         "/<str:action>", tenders_api.tender_ve_option,
+         name="tender-ve-option"),
+    path("tenders/<int:pk>/ve/rounds/<int:round_id>/answer",
+         tenders_api.tender_ve_answer, name="tender-ve-answer"),
+    path("tenders/<int:pk>/ve/<str:action>", tenders_api.tender_ve_action,
+         name="tender-ve-action"),
     path("tenders/<int:pk>/queries/<int:query_id>.pdf",
          tenders_api.tender_query_pdf, name="tender-query-pdf"),
     path("tenders/<int:pk>/queries/<int:query_id>.xlsx",

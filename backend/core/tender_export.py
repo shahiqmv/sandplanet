@@ -415,10 +415,14 @@ def pack_workbook(t):
     last = 3
     _widths(ws, [32, 32, 32])
     r = _letterhead(ws, last, co, pal)
-    _merge(ws, r, 1, last, "BILL OF QUANTITIES AND COMMERCIAL PROPOSAL",
+    _merge(ws, r, 1, last, ctx["pack_title"].upper(),
            bold=True, size=14, color=pal["head"], align=_LEFT)
     ws.row_dimensions[r].height = 26
     r += 1
+    if ctx.get("pack_subtitle"):
+        _merge(ws, r, 1, last, ctx["pack_subtitle"], size=10, color=_MUTED,
+               align=_LEFT)
+        r += 1
     subject = t.title + (f" at {site.name}, Maldives" if site else "")
     _merge(ws, r, 1, last, subject, bold=True, size=12,
            lines=_lines(subject, 70))
@@ -559,11 +563,87 @@ def pack_workbook(t):
         r += 1
     _page(tm, footer=ident)
 
+    # -- value engineering: how the price came down, and the options
+    if ctx.get("ve"):
+        _ve_sheet(book, ctx["ve"], pal, ident)
+
     # -- the bill, live
     if boq is not None:
         _bill_sheet(book, ctx, t, boq, rate, pal, ident,
                     _heading_text, _is_note, line_money)
     return book.to_bytes()
+
+
+def _ve_sheet(book, ve, pal, ident):
+    """The value-engineering pages as a sheet: the reconciliation, then each
+    option with the lines it changes. Figures as offered — text, not
+    formulas: this is the statement of what was proposed, not a working."""
+    ws = book.wb.create_sheet("Value engineering")
+    last = 9
+    _widths(ws, [9, 46, 8, 11, 13, 15, 11, 13, 15])
+    _merge(ws, 1, 1, last, "Value Engineering"
+           + (" — Reconciliation" if ve["final"] else " Proposal"),
+           bold=True, size=13, color=_WHITE, fill=pal["head"], align=_LEFT)
+    ws.row_dimensions[1].height = 24
+    _merge(ws, 2, 1, last, ident + f"  ·  on offer {ve['base_rev']}  ·  "
+           f"amounts in {ve['currency']}, before any discount, provisional "
+           "sums and GST", size=9, color=_WHITE, fill=pal["band"],
+           align=_LEFT)
+    r = 4
+    for row in list(ve["rows"]) + list(ve["after"]):
+        strong = bool(row.get("strong"))
+        _merge(ws, r, 1, 6, row["label"], bold=strong, border=True,
+               fill=pal["soft"] if strong else None, align=_LEFT)
+        _merge(ws, r, 7, last, row["amount"], bold=strong, border=True,
+               fill=pal["soft"] if strong else None, align=_RIGHT)
+        r += 1
+    r += 1
+    for o in ve["options"]:
+        _merge(ws, r, 1, 6, f"{o['label']}  {o['title']}  ({o['kind']})",
+               bold=True, color=pal["head"], fill=pal["zebra"], border=True,
+               align=_LEFT)
+        _merge(ws, r, 7, last, f"Saving {ve['currency']} {o['saving']}",
+               bold=True, fill=pal["zebra"], border=True, align=_RIGHT)
+        r += 1
+        for label, text in (("", o["description"]),
+                            ("What changes for you: ", o["implication"])):
+            if text:
+                _merge(ws, r, 1, last, label + text, size=9.5,
+                       lines=_lines(label + text, 150), border=True)
+                r += 1
+        if o["lines"]:
+            for i, h in enumerate(("Item", "Description", "Unit", "Qty",
+                                   "Rate", "Amount", "New qty", "New rate",
+                                   "New amount"), start=1):
+                _put(ws, r, i, h, bold=True, size=8.5, color=_MUTED,
+                     align=_CENTER, border=True)
+            r += 1
+            for ln in o["lines"]:
+                desc = ln["description"] + (
+                    f"\nProposed: {ln['proposed']}" if ln["proposed"] else "")
+                _put(ws, r, 1, ln["item_code"], size=9, border=True)
+                _put(ws, r, 2, desc, size=9, border=True)
+                _put(ws, r, 3, ln["unit"], size=9, border=True)
+                for i, v in enumerate((ln["was"]["qty"], ln["was"]["rate"],
+                                       ln["was"]["amount"], ln["now"]["qty"],
+                                       ln["now"]["rate"],
+                                       ln["now"]["amount"]), start=4):
+                    _put(ws, r, i, v, size=9, align=_RIGHT, border=True)
+                r += 1
+        state = ("Your decision:   [  ] Accept     [  ] Decline"
+                 if o["state_key"] == "choice" else o["state"])
+        _merge(ws, r, 1, last, state, bold=True, size=9.5, border=True,
+               align=_LEFT)
+        r += 2
+    if ve["conditions"]:
+        _merge(ws, r, 1, last, "Conditions of the options", bold=True,
+               color=pal["head"], align=_LEFT)
+        r += 1
+        for n, c in enumerate(ve["conditions"], 1):
+            _merge(ws, r, 1, last, f"{n}.  {c}", size=9.5,
+                   lines=_lines(c, 150))
+            r += 1
+    _page(ws, landscape=True, footer=ident)
 
 
 def _bill_sheet(book, ctx, t, boq, rate, pal, ident, heading_text, is_note,
@@ -615,8 +695,9 @@ def _bill_sheet(book, ctx, t, boq, rate, pal, ident, heading_text, is_note,
             continue
         note = is_note(it)
         _put(ws, r, 1, it.item_code, size=9, border=True)
-        _put(ws, r, 2, it.description, border=True, italic=note,
-             color=_MUTED if note else _INK)
+        tag = ((ctx.get("ve") or {}).get("tags") or {}).get(it.id)
+        _put(ws, r, 2, it.description + (f"  [{tag}]" if tag else ""),
+             border=True, italic=note, color=_MUTED if note else _INK)
         for i in range(3, last + 1):
             ws.cell(row=r, column=i).border = _BORDER
         if note:

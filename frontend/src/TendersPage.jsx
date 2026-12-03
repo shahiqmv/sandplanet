@@ -4,6 +4,7 @@ import { api, apiDownload, apiUpload } from "./api.js";
 import { PriceLookupButton } from "./PriceLookup.jsx";
 import BoqPanel from "./BoqPanel.jsx";
 import BillCheckPanel from "./BillCheckPanel.jsx";
+import VePanel from "./VePanel.jsx";
 import { Btn, Chip, buttonStyle, card, ghostButton, inputStyle, td, th }
   from "./ui.jsx";
 
@@ -419,6 +420,7 @@ const TABS = [
   ["proposal", "Proposal terms"],
   ["boq", "Bill of quantities"],
   ["check", "Bill check"],
+  ["ve", "Value engineering"],
 ];
 
 // The tender's own details — title, client, contact, scope and dates — and
@@ -686,6 +688,10 @@ function TenderDetail({ id, me, sites, onClose }) {
       {tab === "check" && (
         <div style={{ ...card, marginTop: 12 }}>
           <BillCheckPanel tenderId={t.id} onQueried={load} />
+        </div>)}
+      {tab === "ve" && (
+        <div style={{ ...card, marginTop: 12 }}>
+          <VePanel tenderId={t.id} onChanged={load} />
         </div>)}
       {t?.ref && <Discussion threadKey={`ref:${t.ref}`} me={me} />}
     </div>
@@ -1025,6 +1031,7 @@ function Snapshot({ t, can, act, busy }) {
         <div style={{ fontSize: 12, marginTop: 8 }}>
           <span style={{ color: "var(--muted)" }}>Payment terms: </span>
           {s.payment_terms}</div>)}
+      {s.ve && <VeSnapshot v={s.ve} cur={cur} />}
       {can && t.status === "DRAFT" && s.priced_lines > s.costed_lines && (
         <BackCost t={t} act={act} busy={busy} left={s.priced_lines - s.costed_lines} />)}
       <div style={{ marginTop: 8 }}>
@@ -1045,6 +1052,82 @@ function Snapshot({ t, can, act, busy }) {
           <div style={{ fontSize: 12.5, whiteSpace: "pre-line" }}>
             {t.cost_note || <span style={{ color: "var(--muted)" }}>—</span>}</div>)}
       </div>
+    </div>
+  );
+}
+
+
+/* A value-engineering revision, for whoever approves it (owner 2026-12-03):
+ * every option with its saving to the client and what it does to our margin,
+ * and the margin if the client takes everything offered. The final offer
+ * says the options were already approved on the proposal. Internal. */
+function VeSnapshot({ v, cur }) {
+  const c = v.recon, hs = v.house;
+  const n = (x) => (x == null ? "—" : Number(x).toLocaleString(undefined,
+    { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const pct = (x) => (x?.margin_percent == null ? "—"
+    : `${Number(x.margin_percent).toFixed(1)}%`);
+  const state = (o) => (o.mode === "INCLUDED" ? "In the price"
+    : o.decision === "ACCEPTED" ? "Accepted"
+    : o.decision === "DECLINED" ? "Declined" : "Client to choose");
+  return (
+    <div style={{ marginTop: 10, paddingTop: 8,
+                  borderTop: "1px solid var(--sp-border, #d8e1e8)" }}>
+      <div style={{ fontSize: 12.5, fontWeight: 600,
+                    color: "var(--sp-navy)" }}>
+        Value engineering — round {v.round}
+        <span style={{ fontWeight: 400, color: "var(--muted)" }}>
+          {" "}· {v.role === "FINAL"
+            ? `the final offer on what the client took from ${v.proposal_rev}`
+            : `the proposal on offer ${v.base_rev}`}</span></div>
+      {v.role === "FINAL" && (
+        <div style={{ fontSize: 12, marginTop: 3 }}>
+          The options below were approved when {v.proposal_rev} went out
+          {v.proposal_approved_by
+            ? ` (reviewed by ${v.proposal_reviewed_by || "—"}, cleared by ${v.proposal_approved_by})`
+            : ""}. What is new here is which of them the client accepted.
+        </div>)}
+      <div style={{ fontSize: 12.5, marginTop: 4 }}>
+        {cur} {n(c.base_total)} on {c.base_rev}
+        {Number(c.included) ? ` − ${n(c.included)} included` : ""}
+        {c.final && Number(c.accepted) ? ` − ${n(c.accepted)} accepted` : ""}
+        {Number(c.other) ? ` ${Number(c.other) < 0 ? "−" : "+"} ${n(Math.abs(c.other))} other changes` : ""}
+        {" "}= <b>{n(c.total_now)}</b>
+        {!c.final && Number(c.offered)
+          ? ` · a further ${n(c.offered)} offered for choice (${n(c.if_all)} if all taken)`
+          : ""}</div>
+      {hs && (
+        <div style={{ fontSize: 12.5, marginTop: 2 }}>
+          Margin on price: {pct(hs.before)} before → <b>{pct(hs.now)}</b> now
+          {hs.if_all ? ` → ${pct(hs.if_all)} if the client takes every option` : ""}
+          <span style={{ color: "var(--muted)" }}> · {hs.currency}</span></div>)}
+      <table style={{ borderCollapse: "collapse", fontSize: 12.5,
+                      width: "100%", marginTop: 6 }}>
+        <thead><tr>
+          <th style={th}>Option</th><th style={th} />
+          <th style={{ ...th, textAlign: "right" }}>Saving to client</th>
+          <th style={{ ...th, textAlign: "right" }}>Our cost down</th>
+          <th style={{ ...th, textAlign: "right" }}>Margin given up</th>
+          <th style={th}>Figures from</th>
+        </tr></thead>
+        <tbody>
+          {v.options.map((o) => (
+            <tr key={o.label}>
+              <td style={td}><span style={{ fontFamily: "var(--font-mono)" }}>
+                {o.label}</span> {o.title}
+                {o.implication && (
+                  <div style={{ fontSize: 11.5, color: "var(--muted)" }}>
+                    Client gives up: {o.implication}</div>)}</td>
+              <td style={{ ...td, whiteSpace: "nowrap" }}>{state(o)}</td>
+              <td style={{ ...td, textAlign: "right" }}>{n(o.saving)}</td>
+              <td style={{ ...td, textAlign: "right" }}>{n(o.cost_saving)}</td>
+              <td style={{ ...td, textAlign: "right" }}>{n(o.margin_given)}</td>
+              <td style={{ ...td, fontSize: 11.5 }}>
+                {[o.quote && `quote ${o.quote}`, o.evidence]
+                  .filter(Boolean).join(" · ") || "—"}</td>
+            </tr>))}
+        </tbody>
+      </table>
     </div>
   );
 }

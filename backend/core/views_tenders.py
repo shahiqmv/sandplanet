@@ -674,6 +674,145 @@ def tender_flag_action(request, pk, flag_id, action):
     return Response({**bc.payload(t, request.user), "query_ref": raised})
 
 
+# ---- value engineering ----------------------------------------------------
+#
+# A client comes back on an issued offer for a cheaper one. The round, its
+# options, the client's answer and the final revision — core/value_engineering.
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def tender_ve(request, pk):
+    from . import value_engineering as ve
+    t, err = _boq_target(request, pk, writing=False)
+    if err:
+        return err
+    return Response(ve.payload(t, request.user))
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def tender_ve_library(request):
+    """Options that went to a client on any tender this user can read."""
+    from . import value_engineering as ve
+    if not svc.can_view(request.user):
+        return Response({"detail": "Not permitted."}, status=403)
+    return Response(ve.library(request.user, request.query_params.get("q")))
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def tender_ve_action(request, pk, action):
+    """Open a round, or open the final revision once the client has
+    answered."""
+    from . import value_engineering as ve
+    t, err = _boq_target(request, pk, writing=True)
+    if err:
+        return err
+    if action == "open":
+        _r, msg = ve.open_round(t, request.data, request.user)
+    elif action == "final":
+        _rev, msg = ve.open_final(t, request.data.get("round_id"),
+                                  request.user)
+    else:
+        return Response({"detail": "Not found."}, status=404)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    t.refresh_from_db()
+    return Response(ve.payload(t, request.user))
+
+
+@api_view(["PATCH"])
+@permission_classes([IsAuthenticated])
+def tender_ve_round(request, pk, round_id):
+    from . import value_engineering as ve
+    t, err = _boq_target(request, pk, writing=True)
+    if err:
+        return err
+    msg = ve.save_round(t, round_id, request.data, request.user)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    return Response(ve.payload(t, request.user))
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def tender_ve_options(request, pk, round_id):
+    """Add an option to the round."""
+    from . import value_engineering as ve
+    t, err = _boq_target(request, pk, writing=True)
+    if err:
+        return err
+    o, msg = ve.save_option(t, round_id, None, request.data, request.user)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    return Response({**ve.payload(t, request.user), "option_id": o.id},
+                    status=201)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def tender_ve_option(request, pk, round_id, option_id, action):
+    """Change an option, drop it, put it back, or record the client's
+    answer on it."""
+    from . import value_engineering as ve
+    t, err = _boq_target(request, pk, writing=True)
+    if err:
+        return err
+    if action == "save":
+        _o, msg = ve.save_option(t, round_id, option_id, request.data,
+                                 request.user)
+    elif action == "drop":
+        msg = ve.drop_option(t, round_id, option_id, request.data,
+                             request.user)
+    elif action == "restore":
+        msg = ve.restore_option(t, round_id, option_id, request.user)
+    elif action == "decide":
+        msg = ve.decide(t, round_id, option_id, request.data, request.user)
+    else:
+        return Response({"detail": "Not found."}, status=404)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    return Response(ve.payload(t, request.user))
+
+
+@api_view(["GET", "POST"])
+@parser_classes([MultiPartParser, FormParser])
+@permission_classes([IsAuthenticated])
+def tender_ve_answer(request, pk, round_id):
+    """The client's letter answering the proposal. POST records its
+    reference, date and file; GET opens the file."""
+    import mimetypes
+
+    from django.http import HttpResponse
+
+    from . import value_engineering as ve
+    t, err = _boq_target(request, pk, writing=request.method == "POST")
+    if err:
+        return err
+    if request.method == "POST":
+        msg = ve.record_answer(t, round_id, request.data,
+                               request.FILES.get("file"), request.user)
+        if msg:
+            return Response({"detail": msg}, status=400)
+        return Response(ve.payload(t, request.user))
+    r = t.ve_rounds.filter(pk=round_id).first()
+    if r is None or not r.client_letter:
+        return Response({"detail": "No letter is on file for this round."},
+                        status=404)
+    with r.client_letter.open("rb") as fh:
+        body = fh.read()
+    name = r.client_letter_name or "letter"
+    kind = mimetypes.guess_type(name)[0] or "application/octet-stream"
+    # only what a browser shows safely is shown; anything else downloads
+    inline = kind == "application/pdf" or kind.startswith("image/")
+    resp = HttpResponse(body, content_type=kind)
+    resp["Content-Disposition"] = (
+        f'{"inline" if inline else "attachment"}; '
+        f'filename="{name.replace(chr(34), "")}"')
+    resp["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def tender_boq_template(request, pk):

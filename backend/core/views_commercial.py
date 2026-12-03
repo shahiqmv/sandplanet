@@ -60,7 +60,8 @@ class BoqItemSerializer(serializers.ModelSerializer):
                   "unit_cost", "markup_percent", "labour_cost",
                   "labour_markup_percent", "cost_amount", "has_working",
                   "is_heading", "is_discount", "amount", "amount_supply",
-                  "amount_install", "price_note", "price_note_label"]
+                  "amount_install", "price_note", "price_note_label",
+                  "ve_note"]
 
 
 def _boq_payload(project):
@@ -122,6 +123,12 @@ def _boq_payload(project):
         # equals its items total (already computed above)
         data["contract_value"] = sum(
             (c["line_total"] for c in data["categories"]), Decimal("0"))
+    # A job won on a value-engineered offer: the alternatives it was awarded
+    # on, for whoever approves or buys the material.
+    from .models import Project
+    if isinstance(project, Project):
+        from . import value_engineering
+        data["ve_accepted"] = value_engineering.for_project(project)
     return data
 
 
