@@ -4,7 +4,8 @@
 // ticked and signed by hand, and its signed copy uploaded with how it came
 // out. The ticks stay on paper; the app keeps the result and any check that
 // failed, and a failed check can be raised as a non-conformance. QA/QC (or
-// the site's PM) verifies. The library of works is kept by QA/QC.
+// the site's PM) verifies. The library of works is kept by QA/QC, the site
+// engineers and the PMs (owner 2026-12-03).
 import { Fragment, useCallback, useEffect, useState } from "react";
 import { api, apiUpload } from "./api.js";
 import { Btn, Chip, card, inputStyle, td, th } from "./ui.jsx";
@@ -426,7 +427,7 @@ function Library({ onBack, onChanged }) {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12, marginBottom: 10 }}>
         <div style={{ ...muted, maxWidth: 720 }}>
           The works a checklist can be generated for, and the checks each one carries. A hold point stops the work until the engineer has inspected and initialled.
-          {data?.can_edit ? " You keep this library." : " The library is kept by QA/QC."}
+          {data?.can_edit ? " You keep this library." : " The library is kept by QA/QC, the site engineers and the PMs."}
         </div>
         <div style={{ display: "flex", gap: 8 }}>
           {data?.can_edit && !editing && <Btn onClick={() => setEditing("new")}>+ Add a work</Btn>}

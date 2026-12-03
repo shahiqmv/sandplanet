@@ -53,6 +53,7 @@ class ChecklistBase(TestCase):
         self.qa.extra_roles = [User.QAQC]
         self.qa.save(update_fields=["extra_roles"])
         self.director = make_user("qc_pd", User.Role.DIRECTOR)
+        self.clerk = make_user("qc_sa", User.Role.SITE_ADMIN, self.site)
         self.project = Project.objects.create(
             site=self.site, code="VIL", title="Water villas", status="ACTIVE")
         # a small work of our own, so the tests do not lean on the wording
@@ -121,19 +122,39 @@ class LibraryTests(ChecklistBase):
         self.assertTrue(works.filter(key="thatch").exists())
 
     def test_everyone_reads_the_library_and_qaqc_keeps_it(self):
-        r = self.as_(self.se).get(LIB)
+        r = self.as_(self.clerk).get(LIB)
         self.assertEqual(r.status_code, 200)
         self.assertFalse(r.data["can_edit"])
         self.assertTrue(r.data["can_generate"])
         self.assertIn("Timber decking", [t["name"] for t in r.data["results"]])
         body = {"name": "Painting", "stages": [{"name": "Before", "checks": [
             {"text": "Surface dry", "criterion": "Moisture meter reading"}]}]}
-        self.assertEqual(self.as_(self.se).post(LIB, body, format="json")
+        self.assertEqual(self.as_(self.clerk).post(LIB, body, format="json")
                          .status_code, 400)
+        self.assertEqual(self.as_(self.clerk).put(
+            f"{LIB}/{self.work.id}", body, format="json").status_code, 400)
         r = self.as_(self.qa).post(LIB, body, format="json")
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual((r.data["revision"], r.data["checks"]), (1, 1))
         self.assertTrue(self.as_(self.qa).get(LIB).data["can_edit"])
+
+    def test_the_site_engineers_and_pms_keep_it_too(self):
+        # on some sites the engineer is the QA/QC (owner 2026-12-03)
+        stages = [{"name": "Before", "checks": [{"text": "Surface dry"}]}]
+        for who, name in ((self.se, "Painting"), (self.pm, "Joinery"),
+                          (self.outsider, "Cladding")):
+            self.assertTrue(self.as_(who).get(LIB).data["can_edit"])
+            r = self.as_(who).post(LIB, {"name": name, "stages": stages},
+                                   format="json")
+            self.assertEqual(r.status_code, 201, r.data)
+        r = self.as_(self.pm).put(f"{LIB}/{self.work.id}", {
+            "name": self.work.name, "stages": stages}, format="json")
+        self.assertEqual((r.status_code, r.data["revision"],
+                          r.data["updated_by"]), (200, 2, "Qc_Pm"))
+        # keeping the library is not verifying: that stays with QA/QC and
+        # the site's PM
+        cid = self.signed()
+        self.assertEqual(self.act(cid, "verify", self.se).status_code, 400)
 
     def test_a_work_needs_a_name_and_a_check(self):
         for body in ({"name": "", "stages": self.work.stages},

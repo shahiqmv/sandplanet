@@ -38,6 +38,7 @@ QAQC = User.QAQC
 # who generates a checklist and uploads its signed sheet: the site team
 SITE_ROLES = ("SITE_ADMIN", "SITE_ENGINEER", "PM")
 GENERATE_ROLES = SITE_ROLES + ("DIRECTOR", "ADMIN")
+LIBRARY_ROLES = ("SITE_ENGINEER", "PM", "DIRECTOR", "ADMIN")
 UNSIGNED_HOURS = 48
 OPEN_STATUSES = ("DRAFT", "PRINTED")
 
@@ -49,7 +50,10 @@ def is_qaqc(user):
 
 
 def can_edit_library(user):
-    return is_qaqc(user) or user.role in ("DIRECTOR", "ADMIN")
+    """On some sites the site engineer is the QA/QC, so the engineers and
+    the PMs keep the library too (owner 2026-12-03). It is one library for
+    the company: a change is a new revision, with who made it on the trail."""
+    return is_qaqc(user) or user.role in LIBRARY_ROLES
 
 
 def site_ids(user):
@@ -148,7 +152,8 @@ def save_template(data, user, template=None):
     """Add a work to the library, or change one. A change to the checks
     themselves is a new revision; a new name or note is not."""
     if not can_edit_library(user):
-        return None, "The checklist library is kept by QA/QC."
+        return None, ("The checklist library is kept by QA/QC, the site "
+                      "engineers and the PMs.")
     name = (data.get("name") or "").strip()[:160]
     if not name:
         return None, "Name the work."
