@@ -654,6 +654,25 @@ def tender_bill_check(request, pk):
 
 @api_view(["POST"])
 @permission_classes([IsAuthenticated])
+def tender_bill_alternatives(request, pk):
+    """Have alternatives suggested for the lines that carry the money: the
+    lines carrying most of the offer, one bill (`section`) or one line
+    (`item_id`). Returns the focus list."""
+    from . import bill_alternatives as alt
+    from . import bill_check as bc
+    t, err = _boq_target(request, pk, writing=True)
+    if err:
+        return err
+    _c, msg = alt.start(t, request.user,
+                        section=request.data.get("section") or "",
+                        item_id=request.data.get("item_id"))
+    if msg:
+        return Response({"detail": msg}, status=400)
+    return Response(bc.payload(t, request.user), status=202)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
 def tender_flag_action(request, pk, flag_id, action):
     """Accept a flag, dismiss it, open it again, or put it to the client
     as a tender query."""

@@ -916,14 +916,60 @@ def payload(t, user):
         out["quotes"] = [{"id": q.id, "supplier": q.supplier,
                           "reference": q.reference}
                          for q in t.quotes.all()]
-        used = set(TenderVeOption.objects.filter(
-            round__tender=t, flag__isnull=False).exclude(
-            status=Dropped).values_list("flag_id", flat=True))
-        out["flags"] = [
-            {"id": f.id, "title": f.title, "amount": f.amount,
-             "kind": f.kind, "working": f.working, "item_ids": f.item_ids}
-            for f in t.flags.filter(effect="SAVING").exclude(
-                status="DISMISSED") if f.id not in used]
+        out["flags"] = _flag_starts(t)
+    return out
+
+
+def _evidence_text(a):
+    """An alternative's price on record, as the option's evidence starts.
+    Empty where Planet holds none: then the QS needs a quote."""
+    out = []
+    for r in (a.get("purchases") or [])[:2]:
+        out.append(f"Paid before: {r.get('what')} — {r.get('currency')} "
+                   f"{r.get('price')} / {r.get('unit') or 'unit'}, "
+                   f"{r.get('supplier')}, {r.get('date')}")
+    for r in (a.get("offers") or [])[:2]:
+        out.append(f"Offered before on {r.get('where')}: {r.get('what')} at "
+                   f"{r.get('currency')} {r.get('rate')} / "
+                   f"{r.get('unit') or 'unit'}")
+    return "\n".join(out)
+
+
+_ALT_KIND = {"MATERIAL": "MATERIAL", "EQUIPMENT": "MATERIAL", "SPEC": "SPEC",
+             "METHOD": "METHOD"}
+
+
+def _flag_starts(t):
+    """Bill check points that could lower the offer, as places to start an
+    option. A point of the reading or a rule is offered once; each
+    alternative suggested for a line is offered on its own."""
+    used = list(TenderVeOption.objects.filter(
+        round__tender=t, flag__isnull=False).exclude(
+        status=Dropped).values_list("flag_id", "title"))
+    used_flags = {f for f, _t in used}
+    used_titles = {(f, (ti or "").strip().lower()) for f, ti in used}
+    out = []
+    for f in t.flags.filter(effect="SAVING").exclude(status="DISMISSED"):
+        if f.source != "ALT":
+            if f.id not in used_flags:
+                out.append({"id": f.id, "title": f.title, "amount": f.amount,
+                            "kind": f.kind, "working": f.working,
+                            "item_ids": f.item_ids})
+            continue
+        code = (f.lines or [{}])[0].get("item_code") or ""
+        for a in f.alternatives or []:
+            name = (a.get("name") or "").strip()
+            if not name or (f.id, name.lower()) in used_titles:
+                continue
+            out.append({
+                "id": f.id, "alt": True, "title": name[:200],
+                "line": code, "line_title": f.title, "amount": f.amount,
+                "kind": _ALT_KIND.get(a.get("kind"), "MATERIAL"),
+                "description": a.get("change") or "",
+                "implication": a.get("gives_up") or "",
+                "new_description": a.get("new_description") or "",
+                "working": _evidence_text(a), "priced": bool(a.get("priced")),
+                "item_ids": f.item_ids})
     return out
 
 

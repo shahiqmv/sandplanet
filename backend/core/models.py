@@ -4525,8 +4525,20 @@ class TenderBillCheck(models.Model):
     writes flags; a person accepts or dismisses each. See core/bill_check.py.
     """
 
+    class Kind(models.TextChoices):
+        READING = "READING", "Reading of the bill"
+        # Other materials, equipment or methods for the lines that carry
+        # the money — run on its own, when a cheaper price is wanted
+        # (owner 2026-12-04). See core/bill_alternatives.py.
+        ALTERNATIVES = "ALTERNATIVES", "Alternatives"
+
     tender = models.ForeignKey(Tender, on_delete=models.CASCADE,
                                related_name="bill_checks")
+    kind = models.CharField(max_length=12, choices=Kind.choices,
+                            default=Kind.READING)
+    # What an alternatives run covered, in words: the lines carrying most of
+    # the offer, one bill, or one line.
+    scope = models.CharField(max_length=200, blank=True)
     status = models.CharField(max_length=8, default="RUNNING")  # /DONE/FAILED
     model = models.CharField(max_length=60, blank=True)
     rev_label = models.CharField(max_length=4, blank=True)
@@ -4561,6 +4573,9 @@ class TenderFlag(models.Model):
     class Source(models.TextChoices):
         RULE = "RULE", "Rule"
         CLAUDE = "CLAUDE", "Bill check"
+        # One bill line and up to three alternatives for it, each with the
+        # price evidence Planet found on its own records.
+        ALT = "ALT", "Alternatives"
 
     class Effect(models.TextChoices):
         SAVING = "SAVING", "Could lower the offer"
@@ -4596,6 +4611,10 @@ class TenderFlag(models.Model):
     amount_basis = models.CharField(max_length=200, blank=True)
     # The point as a question for the client, where it is one to ask them.
     question = models.TextField(blank=True)
+    # source ALT only: what could be used instead — name, what changes, what
+    # the client gives up, what to check — and what Planet holds on its
+    # price. The model gives no prices.
+    alternatives = models.JSONField(default=list, blank=True)
     status = models.CharField(max_length=10, choices=Status.choices,
                               default=Status.OPEN)
     note = models.TextField(blank=True)

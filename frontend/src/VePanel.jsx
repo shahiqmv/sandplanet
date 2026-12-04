@@ -228,12 +228,21 @@ function Round({ r, d, busy, send, draft, setDraft, tenderId, setD, setErr,
           <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 4 }}>
             From the bill check — points that could lower the offer</div>
           {d.flags.map((f) => (
-            <div key={f.id} style={{ display: "flex", gap: 8, fontSize: 12.5,
-                                     alignItems: "baseline", padding: "2px 0" }}>
+            <div key={`${f.id}-${f.title}`}
+                 style={{ display: "flex", gap: 8, fontSize: 12.5,
+                          alignItems: "baseline", padding: "2px 0" }}>
+              {f.alt ? (
+                <span style={{ flex: 1 }}>
+                  <span style={small}>Alternative for {f.line || "a line"}: </span>
+                  {f.title}
+                  <span style={small}> · {f.line_title}
+                    {f.priced ? " · price on record" : " · needs a quote"}</span>
+                </span>
+              ) : (
               <span style={{ flex: 1 }}>{f.title}
                 {f.amount != null && (
                   <span style={small}> · {d.currency} {num(f.amount)} rides
-                    on it</span>)}</span>
+                    on it</span>)}</span>)}
               <button style={{ ...ghostButton, padding: "1px 10px",
                                fontSize: 12 }}
                       onClick={() => setDraft(fromFlag(f, d))}>
@@ -638,6 +647,18 @@ const lineOf = (row, was) => ({
 function fromFlag(f, d) {
   const rows = (d.bill || []).filter((b) => (f.item_ids || []).includes(b.id)
     && !b.taken_by);
+  if (f.alt) {
+    // An alternative from the bill check: its words come with it, the
+    // figures do not. The evidence starts from what Planet holds on its
+    // price; with nothing on record it stays empty until a quote is in.
+    return { ...blank(), title: (f.title || "").slice(0, 200),
+             kind: f.kind || "MATERIAL", flag_id: f.id,
+             description: f.description || "",
+             implication: f.implication || "", evidence: f.working || "",
+             lines: rows.map((b) => ({
+               ...lineOf({ item_id: b.id, item_code: b.item_code }, b),
+               description: f.new_description || "" })) };
+  }
   return { ...blank(), title: (f.title || "").slice(0, 200),
            kind: FLAG_KIND[f.kind] || "OTHER", flag_id: f.id,
            evidence: f.working || "",
@@ -723,7 +744,7 @@ function Editor({ draft, setDraft, r, d, busy, send }) {
   }
 
   return (
-    <div style={{ ...box, borderColor: "var(--sp-navy)" }}>
+    <div style={{ ...box, border: "1px solid var(--sp-navy)" }}>
       <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>
         {draft.id ? "Edit the option" : "New option"}</div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>

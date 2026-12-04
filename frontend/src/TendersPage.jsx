@@ -687,7 +687,8 @@ function TenderDetail({ id, me, sites, onClose }) {
         </div>)}
       {tab === "check" && (
         <div style={{ ...card, marginTop: 12 }}>
-          <BillCheckPanel tenderId={t.id} onQueried={load} />
+          <BillCheckPanel tenderId={t.id} onQueried={load}
+                          onGoVe={() => setTab("ve")} />
         </div>)}
       {tab === "ve" && (
         <div style={{ ...card, marginTop: 12 }}>

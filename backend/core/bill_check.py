@@ -524,34 +524,42 @@ class Tools:
         return json.dumps({"found": got["total"], "rows": rows})
 
     def past_offers(self, q):
-        from . import price_help as ph
-        from .models import BoqItem
-        ws = ph.words(q)
-        if not ws or len("".join(ws)) < 3:
-            return json.dumps({"found": 0, "rows": []})
-        qs = (BoqItem.objects.filter(is_heading=False, is_discount=False)
-              .exclude(boq__tender=self.tender)
-              .exclude(rate_supply__isnull=True, rate_install__isnull=True)
-              .select_related("boq__tender__document", "boq__project"))
-        for w in ws:
-            qs = qs.filter(description__icontains=w)
-        rows = []
-        for i in qs.order_by("-id")[:15]:
-            boq = i.boq
-            if boq.tender_id:
-                d = boq.tender.document
-                where = f"{d.ref} ({d.status.lower()})"
-            elif boq.project_id:
-                where = f"project {boq.project.code} (awarded)"
-            else:
-                where = ""
-            cost = _unit_cost(i)
-            rows.append({"where": where, "what": (i.description or "")[:160],
-                         "unit": i.unit, "qty": svc._s(i.qty),
-                         "rate": svc._s(i.rate_total),
-                         "currency": boq.currency,
-                         "cost_per_unit": svc._s(cost)})
-        return json.dumps({"found": qs.count(), "rows": rows})
+        found, rows = past_offer_rows(self.tender, q)
+        return json.dumps({"found": found, "rows": rows})
+
+
+def past_offer_rows(tender, q, limit=15):
+    """Rates the company has offered for items like `q` on its other
+    tenders and its projects' bills — never this tender's own. Returns
+    (how many match, the newest of them)."""
+    from . import price_help as ph
+    from .models import BoqItem
+    ws = ph.words(q)
+    if not ws or len("".join(ws)) < 3:
+        return 0, []
+    qs = (BoqItem.objects.filter(is_heading=False, is_discount=False)
+          .exclude(boq__tender=tender)
+          .exclude(rate_supply__isnull=True, rate_install__isnull=True)
+          .select_related("boq__tender__document", "boq__project"))
+    for w in ws:
+        qs = qs.filter(description__icontains=w)
+    rows = []
+    for i in qs.order_by("-id")[:limit]:
+        boq = i.boq
+        if boq.tender_id:
+            d = boq.tender.document
+            where = f"{d.ref} ({d.status.lower()})"
+        elif boq.project_id:
+            where = f"project {boq.project.code} (awarded)"
+        else:
+            where = ""
+        cost = _unit_cost(i)
+        rows.append({"where": where, "what": (i.description or "")[:160],
+                     "unit": i.unit, "qty": svc._s(i.qty),
+                     "rate": svc._s(i.rate_total),
+                     "currency": boq.currency,
+                     "cost_per_unit": svc._s(cost)})
+    return qs.count(), rows
 
 
 def _client():
@@ -679,7 +687,7 @@ def start(t, actor, background=True):
     """Open a check record and run it. Returns (check, error)."""
     from .audit import audit
     from .models import TenderBillCheck
-    running = t.bill_checks.filter(status="RUNNING").first()
+    running = t.bill_checks.filter(status="RUNNING", kind="READING").first()
     if running and not is_stale(running):
         return None, "The bill is already being checked."
     _boq, items = bill_items(t)
@@ -806,7 +814,8 @@ def check_payload(c):
                                        "Check again.")
         c.finished_at = timezone.now()
         c.save(update_fields=["status", "error", "finished_at"])
-    return {"id": c.id, "status": c.status, "model": c.model,
+    return {"id": c.id, "kind": c.kind, "scope": c.scope,
+            "status": c.status, "model": c.model,
             "rev_label": c.rev_label, "lines_read": c.lines_read,
             "started_at": c.started_at, "finished_at": c.finished_at,
             "started_by": c.started_by.full_name if c.started_by else "",
@@ -821,7 +830,8 @@ def flag_payload(f):
             "confidence": f.confidence, "title": f.title,
             "working": f.working, "settle": f.settle, "lines": f.lines,
             "amount": f.amount, "amount_basis": f.amount_basis,
-            "question": f.question, "status": f.status, "note": f.note,
+            "question": f.question, "alternatives": f.alternatives,
+            "status": f.status, "note": f.note,
             "decided_by": f.decided_by.full_name if f.decided_by_id else "",
             "decided_at": f.decided_at,
             "query_ref": (f.query_item.query.ref if f.query_item_id
@@ -845,7 +855,9 @@ def payload(t, user):
                               0 if f.source == "CLAUDE" else 1,
                               effect.get(f.effect, 9),
                               -(f.amount or ZERO), f.id))
-    latest = t.bill_checks.select_related("started_by").first()
+    from . import bill_alternatives as alt
+    latest = (t.bill_checks.filter(kind="READING")
+              .select_related("started_by").first())
     return {"exists": boq is not None and bool(items),
             "bill_moved_to": (t.awarded_project.code
                               if boq is None and t.awarded_project_id
@@ -854,6 +866,7 @@ def payload(t, user):
             "flags": [flag_payload(f) for f in flags],
             "check": check_payload(latest),
             "estimate": estimate(t, items) if items else None,
+            "alternatives": alt.payload(t, items),
             "can_decide": (svc.can_manage(user)
                            and t.document.status in svc.OPEN_STATUSES)}
 
