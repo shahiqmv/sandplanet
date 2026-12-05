@@ -729,6 +729,39 @@ class ProgressClaimTests(TestCase):
         self.assertEqual(c.status, "DRAFT")
         self.assertEqual(c.invoice_no, inv)
 
+    def test_a_certified_claim_a_later_one_is_built_on_stays_shut(self):
+        """Reopening is refused once a later claim is submitted, certified
+        or paid — that claim reads this one's figures (owner 2026-12-05). A
+        later claim still in draft follows the change, so it does not stop
+        it."""
+        from .models import ProgressClaim
+        cid = self._create({"claim_type": "ADVANCE"})["id"]
+        self._status(cid, "SUBMITTED")
+        self._status(cid, "CERTIFIED")
+        first = ProgressClaim.objects.get(pk=cid)
+        later = ProgressClaim.objects.create(
+            project=self.project, ref="IPA-LATER", seq=99,
+            claim_type="INTERIM",
+            previous=first, status="DRAFT")
+        self.client.force_authenticate(self.admin)
+        d = self.client.get(f"/api/v1/claims/{cid}").data
+        self.assertIsNone(d["claim"]["reopen_blocked_by"])
+        for st in ("SUBMITTED", "CERTIFIED", "PAID"):
+            ProgressClaim.objects.filter(pk=later.pk).update(status=st)
+            d = self.client.get(f"/api/v1/claims/{cid}").data
+            self.assertEqual(d["claim"]["reopen_blocked_by"], "IPA-LATER")
+            r = self.client.post(f"/api/v1/claims/{cid}/status",
+                                 {"status": "DRAFT"}, format="json")
+            self.assertEqual(r.status_code, 400)
+            self.assertIn("IPA-LATER", r.data["detail"])
+            self.assertEqual(ProgressClaim.objects.get(pk=cid).status,
+                             "CERTIFIED")
+        # the later claim rejected: it no longer stands on this one
+        ProgressClaim.objects.filter(pk=later.pk).update(status="REJECTED")
+        r = self.client.post(f"/api/v1/claims/{cid}/status",
+                             {"status": "DRAFT"}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+
     def test_boq_delete_blocked_once_a_claim_exists(self):
         from .models import Boq
         # raise a claim (locks the BOQ), then a Director unlocks it

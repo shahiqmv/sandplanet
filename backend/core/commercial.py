@@ -1120,6 +1120,18 @@ CLAIM_FLOW = {
 }
 
 
+def reopen_blocked_by(claim):
+    """The later claim that stops a certified claim being reopened, or None
+    (owner 2026-12-05). A later claim reads this one live — its previous
+    quantities and what was previously certified — so amending this one
+    would quietly change a certificate and an invoice the client already
+    has. A later claim still in draft (or rejected) follows the change, so
+    it does not stop it; one submitted, certified or paid does."""
+    from .models import ProgressClaim
+    return (ProgressClaim.objects.filter(previous=claim)
+            .exclude(status__in=("DRAFT", "REJECTED")).order_by("id").first())
+
+
 def set_claim_status(claim, to_status, actor):
     from django.utils import timezone
     allowed = CLAIM_FLOW.get(claim.status, set())
@@ -1137,6 +1149,12 @@ def set_claim_status(claim, to_status, actor):
     if (claim.status == "CERTIFIED" and to_status == "DRAFT"
             and actor.role != "ADMIN"):
         return None, "Only an Admin can reopen a certified claim to amend it."
+    if claim.status == "CERTIFIED" and to_status == "DRAFT":
+        later = reopen_blocked_by(claim)
+        if later is not None:
+            return None, (f"{later.ref} has been {later.status.lower()} "
+                          f"after {claim.ref} and is built on it — "
+                          f"{claim.ref} can no longer be reopened.")
     claim.status = to_status
     fields = ["status"]
     if to_status == "CERTIFIED":

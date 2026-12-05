@@ -664,6 +664,11 @@ def _claim_meta(claim):
         "previous_ref": claim.previous.ref if claim.previous_id else None,
         "certified_at": claim.certified_at,
         "invoice_no": claim.invoice_no,
+        # the later claim that stops this one being reopened to amend
+        "reopen_blocked_by": (lambda b: b.ref if b else None)(
+            commercial.reopen_blocked_by(claim)
+            if claim.status == "CERTIFIED"
+            else None),
         # billed to the client through these manual invoices instead
         "billed_by": _billed_by(claim),
     }

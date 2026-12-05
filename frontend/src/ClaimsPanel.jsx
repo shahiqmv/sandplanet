@@ -658,7 +658,12 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
             <button style={{ ...buttonStyle, padding: "4px 14px" }}
                     disabled={busy} onClick={() => status("PAID")}>
               Mark paid</button>
-            {isAdmin && (
+            {isAdmin && c.reopen_blocked_by && (
+              <span style={{ fontSize: 12, color: "#8a94a0",
+                             alignSelf: "center" }}>
+                Can&apos;t be reopened — {c.reopen_blocked_by} is built on it</span>
+            )}
+            {isAdmin && !c.reopen_blocked_by && (
               <button style={ghostButton} disabled={busy}
                       title={"Reopen this certified claim to amend it (e.g. a "
                         + "back charge). The invoice number is kept."}
