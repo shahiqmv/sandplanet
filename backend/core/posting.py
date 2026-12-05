@@ -36,7 +36,7 @@ from . import fx, ledger
 from .audit import audit
 from .ledger import BASE, ZERO, q2
 from .models import (CompanyParameter, CostHead, CostPosting, JournalEntry,
-                     LedgerAccount)
+                     JournalLine, LedgerAccount)
 
 PARAM = "books_posting"
 
@@ -360,6 +360,29 @@ def _entry_signature(e):
         for ln in e.lines.all()])
 
 
+def _relabel(j, e, commit):
+    """An entry whose figures still match Planet keeps them; only the words
+    on its lines are brought up to date — a supplier's bank line that showed
+    another supplier's transfer reference (accounts 2026-12-05). Nothing is
+    reversed or re-posted for a description. Returns whether any changed."""
+    want = defaultdict(list)
+    for ln in e.lines():
+        want[(ln["account"].id, q2(ln["debit"]), q2(ln["credit"]),
+              ln["party"] or "")].append(ln["description"] or "")
+    changed = []
+    for ln in j.lines.all():
+        k = (ln.account_id, q2(ln.debit), q2(ln.credit), ln.party or "")
+        if not want.get(k):
+            continue
+        text = want[k].pop(0)
+        if text and text != ln.description:
+            ln.description = text
+            changed.append(ln)
+    if changed and commit:
+        JournalLine.objects.bulk_update(changed, ["description"])
+    return bool(changed)
+
+
 # ---- sales --------------------------------------------------------------------------
 
 def _claims(ctx, hold):
@@ -665,6 +688,18 @@ def _split(amount, parts):
     return out
 
 
+def _paid_ref(row, vl):
+    """The bank's reference for what left for this supplier. One voucher
+    line can pay a request's every supplier, each by its own transfer: the
+    line keeps only the last one's reference, the supplier's row keeps its
+    own (accounts 2026-12-05). A credit balance paid on its payable's own
+    voucher line carries that line's reference."""
+    own = ""
+    if row.document_line_id and (vl is None or not vl.source_payable_id):
+        own = (row.document_line.action_taken or "").strip()
+    return (own or (vl.paid_ref if vl is not None else "") or "").strip()
+
+
 def _purchases(ctx, hold):
     from .models import SupplierInvoice
     ap = ctx.account("AP_TRADE")
@@ -742,13 +777,17 @@ def _purchases(ctx, hold):
                     amt = ctx.mvr(r.amount, ccy)
                     e.add(ap, amt, party=vendor,
                           fc=q2(r.amount) if fcur else None, fc_currency=fcur)
-                    pv = r.voucher_line.voucher if r.voucher_line_id else None
+                    vl = r.voucher_line if r.voucher_line_id else None
+                    pv = vl.voucher if vl is not None else None
                     was = out.setdefault(
                         (vendor, pv.id if pv else 0, ccy),
-                        [ZERO, ZERO, pv, r.voucher_line])
+                        [ZERO, ZERO, pv, []])
                     was[0] += amt
                     was[1] += r.amount
-            for (vendor, _pv, ccy), (paid, native, pv, vl) in out.items():
+                    ref_ = _paid_ref(r, vl)
+                    if ref_ and ref_ not in was[3]:
+                        was[3].append(ref_)
+            for (vendor, _pv, ccy), (paid, native, pv, refs) in out.items():
                 if not paid:
                     continue
                 # a payment tied to its voucher line left from that
@@ -761,8 +800,7 @@ def _purchases(ctx, hold):
                 # account: carry what actually left it, not the rufiyaa
                 # back-worked at the rate (owner 2026-10-25)
                 e.bank(bank, -paid, ccy, -(native if ccy != BASE else paid),
-                       ctx, party=vendor,
-                       description=(vl.paid_ref if vl is not None else ""))
+                       ctx, party=vendor, description=", ".join(refs))
             if e.lines():
                 yield e
         except Hold as h:
@@ -1182,6 +1220,7 @@ def _sync_rule(key, actor, ctx, commit):
             reversed_by__isnull=True).prefetch_related("lines")):
         live[j.source_ref] = j
     posted, reversed_, same, total, sample = 0, 0, 0, ZERO, []
+    relabelled = 0
 
     def reverse(j, why):
         nonlocal reversed_
@@ -1204,6 +1243,8 @@ def _sync_rule(key, actor, ctx, commit):
         if j is not None:
             if _entry_signature(j) == e.signature():
                 same += 1
+                if _relabel(j, e, commit):
+                    relabelled += 1
                 continue
             if not reverse(j, "changed in Planet"):
                 continue
@@ -1229,7 +1270,8 @@ def _sync_rule(key, actor, ctx, commit):
                            "site": ln["site"].code if ln["site"] else ""}
                           for ln in e.lines()]})
     return {"rule": key, "post": posted, "post_mvr": total,
-            "reverse": reversed_, "same": same, "held": holds,
+            "reverse": reversed_, "same": same, "relabel": relabelled,
+            "held": holds,
             "sample": sample}
 
 

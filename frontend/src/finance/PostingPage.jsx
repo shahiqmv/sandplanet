@@ -39,6 +39,10 @@ function Report({ report, saved }) {
                           <span style={{ color: "var(--muted)" }}> — {whats.slice(0, 4).join(", ")}{whats.length > 4 ? ` and ${whats.length - 4} more` : ""}</span>
                         </div>))}
                     </div>)}
+                  {r.relabel > 0 && (
+                    <div style={{ fontSize: 13, marginBottom: 10 }}>
+                      {r.relabel} {r.relabel === 1 ? "entry" : "entries"} already in the books {saved ? "had" : "will have"} the words on {r.relabel === 1 ? "its" : "their"} lines brought up to date (a supplier&apos;s own transfer reference) — no figures change and nothing is reversed.
+                    </div>)}
                   {r.sample.length === 0 ? <span style={{ color: "var(--muted)", fontSize: 13 }}>Nothing new to post.</span> : (
                     <>
                       <b>{saved ? "Posted" : "Would post"}{r.post > r.sample.length ? ` — the first ${r.sample.length} of ${r.post}` : ""}:</b>

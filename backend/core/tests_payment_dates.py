@@ -62,14 +62,25 @@ class PurchasePaymentTests(Books, PrCostingBase):
         self.b.amount_cash, self.b.amount_credit = D("7000"), None
         self.b.save(update_fields=["amount_cash", "amount_credit"])
 
-    def voucher(self, row, checked=CHECKED):
-        """One supplier on a voucher, checked and approved."""
+    def voucher(self, row, checked=CHECKED, also=()):
+        """One supplier on a voucher, checked and approved — or, as vouchers
+        were made before each supplier had its own (2026-11-19), several on
+        one line."""
         self.client.force_authenticate(self.finance)
-        r = self.client.post("/api/v1/payment-vouchers", {
-            "source_refs": [self.pr.ref], "pr_rows": {self.pr.ref: [row.id]},
-            "bank_account_id": self.mvr_bank.id}, format="json")
-        assert r.status_code == 201, r.data
-        pv = r.data["ref"]
+        if also:
+            made, err = vouchers.create_voucher(
+                [self.pr.ref], self.finance,
+                bank_account_id=self.mvr_bank.id,
+                pr_rows={self.pr.ref: [row.id, *(x.id for x in also)]})
+            assert err is None, err
+            pv = made.ref
+        else:
+            r = self.client.post("/api/v1/payment-vouchers", {
+                "source_refs": [self.pr.ref],
+                "pr_rows": {self.pr.ref: [row.id]},
+                "bank_account_id": self.mvr_bank.id}, format="json")
+            assert r.status_code == 201, r.data
+            pv = r.data["ref"]
         Document.objects.filter(ref=pv).update(debit_account=self.mvr_bank)
         self.act_pv(pv, "submit", self.finance)
         r = self.act_pv(pv, "check", self.accountant)
@@ -171,6 +182,52 @@ class PurchasePaymentTests(Books, PrCostingBase):
         # and again changes nothing
         r = self.post("purchases")
         self.assertEqual((r["post"], r["reverse"]), (0, 0))
+
+    def test_one_voucher_line_for_every_supplier_keeps_each_reference(self):
+        """One voucher line pays the request's every supplier, each by its
+        own transfer: each supplier's bank line carries its own reference,
+        not the last one recorded (accounts 2026-12-05)."""
+        pv = self.voucher(self.a, also=[self.b])
+        self.assertEqual(PaymentVoucherLine.objects.filter(
+            voucher__ref=pv).count(), 1)
+        self.assertEqual(self.pay(self.a, "BLAZ-A").status_code, 200)
+        self.assertEqual(self.pay(self.b, "BLAZ-B").status_code, 200)
+        # the voucher line keeps one reference, the last
+        self.assertEqual(PaymentVoucherLine.objects.get(
+            voucher__ref=pv).paid_ref, "BLAZ-B")
+        r = self.post("purchases")
+        self.assertEqual(r["held"], [])
+        e = next(x for x in self.entries("P_PR")
+                 if x.source_ref.startswith("PRP"))
+        bank = sorted((ln.party, ln.description)
+                      for ln in e.lines.filter(account=self.bank))
+        self.assertEqual(bank, [("Vendor A", "BLAZ-A"),
+                                ("Vendor B", "BLAZ-B")])
+
+    def test_a_reference_posted_wrong_is_put_right_without_a_reversal(self):
+        """An entry posted before the fix showed the last supplier's
+        reference on every line: the next run brings the words up to date
+        and leaves the entry, its figures and its number alone."""
+        self.voucher(self.a, also=[self.b])
+        self.pay(self.a, "BLAZ-A")
+        self.pay(self.b, "BLAZ-B")
+        self.post("purchases")
+        e = next(x for x in self.entries("P_PR")
+                 if x.source_ref.startswith("PRP"))
+        e.lines.filter(account=self.bank).update(description="BLAZ-B")
+        # the preview says so and writes nothing
+        r = posting.run(["purchases"], self.finance, commit=False)[0]
+        self.assertEqual((r["post"], r["reverse"], r["relabel"]), (0, 0, 1))
+        self.assertEqual(set(e.lines.filter(account=self.bank).values_list(
+            "description", flat=True)), {"BLAZ-B"})
+        r = self.post("purchases")
+        self.assertEqual((r["post"], r["reverse"], r["relabel"]), (0, 0, 1))
+        self.assertEqual([x.id for x in self.entries("P_PR")
+                          if x.source_ref.startswith("PRP")], [e.id])
+        self.assertEqual(sorted(e.lines.filter(account=self.bank)
+                                .values_list("party", "description")),
+                         [("Vendor A", "BLAZ-A"), ("Vendor B", "BLAZ-B")])
+        self.assertEqual(self.post("purchases")["relabel"], 0)
 
     def test_each_voucher_pays_from_its_own_account(self):
         other = CompanyBankAccount.objects.create(label="MIB MVR",
