@@ -29,6 +29,15 @@ const qty = (v) => v == null ? "" : Number(v).toLocaleString("en-US",
 const TONE = { Bought: "ok", Imported: "ok", Quoted: "warn",
                "Import quote": "warn" };
 
+// A price is only as good as what is behind it (owner 2026-12-07): a click
+// on a line opens the request or import order it came from — the supplier's
+// quote with the others it was weighed against — in a new tab, so the bill
+// being priced stays where it is. The same address a desktop notification
+// uses, so it works from wherever the lookup was opened.
+const docHref = (ref) =>
+  `${window.location.pathname}#/open/${encodeURIComponent(ref)}`;
+const openRow = (r) => window.open(docHref(r.ref), "_blank", "noopener");
+
 export function PriceLookupButton({ me, style, label = "🔎 Price lookup" }) {
   const [open, setOpen] = useState(false);
   if (!ROLES.includes(me?.role)) return null;
@@ -129,6 +138,7 @@ export default function PriceLookup({ onClose }) {
           Local prices are the supplier's quoted rate before GST. An import
           shows the supplier's price in the order's currency, and what it
           landed at in MVR once received (freight, duty and clearing in).
+          Click a line to open the request or order it came from in a new tab.
         </p>
         {err && <p style={{ color: "#c0392b", fontSize: 12.5,
                             margin: "0 0 6px" }}>{err}</p>}
@@ -155,7 +165,12 @@ export default function PriceLookup({ onClose }) {
               </tr></thead>
               <tbody>
                 {rows.map((r) => (
-                  <tr key={r.key}>
+                  <tr key={r.key} onClick={() => openRow(r)}
+                      className="pl-row"
+                      title={`Open ${r.ref}${r.source === "IMPORT"
+                        ? " — the import order"
+                        : " — the supplier's quote on the request"}`}
+                      style={{ cursor: "pointer" }}>
                     <td style={{ ...td, whiteSpace: "nowrap", width: 96 }}>
                       {day(r.date)}</td>
                     <td style={td}>
@@ -188,7 +203,18 @@ export default function PriceLookup({ onClose }) {
                       <Chip tone={TONE[r.state] || "info"}>{r.state}</Chip>
                       <div style={{ fontSize: 11.5, color: "var(--muted)",
                                     marginTop: 2 }}>
-                        {r.ref}{r.site ? ` · ${r.site}` : ""}</div>
+                        <a href={docHref(r.ref)} target="_blank"
+                           rel="noopener noreferrer"
+                           onClick={(e) => e.stopPropagation()}
+                           style={{ color: "var(--navy)" }}>{r.ref}</a>
+                        {r.site ? ` · ${r.site}` : ""}</div>
+                      {r.file_url && (
+                        <div style={{ fontSize: 11.5, marginTop: 2 }}>
+                          <a href={r.file_url} target="_blank"
+                             rel="noopener noreferrer"
+                             onClick={(e) => e.stopPropagation()}
+                             style={{ color: "var(--navy)" }}>
+                            📎 {r.file_label}</a></div>)}
                     </td>
                   </tr>))}
               </tbody>

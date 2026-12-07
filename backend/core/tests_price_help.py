@@ -1,9 +1,11 @@
 """Price help (owner 2026-12-01): the QS looks up what the company has paid
 for a thing — vendors, dates and prices — instead of chasing Purchasing."""
+import tempfile
 from datetime import date
 from decimal import Decimal
 
-from django.test import TestCase
+from django.core.files.uploadedfile import SimpleUploadedFile
+from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from . import price_help as ph
@@ -204,6 +206,33 @@ class PriceHelpTests(TestCase):
             self.client.force_authenticate(make_user(f"ph_{role}", role))
             r = self.client.get("/api/v1/tenders/price-help", {"q": "sealant"})
             self.assertEqual(r.status_code, code, role)
+
+    @override_settings(MEDIA_ROOT=tempfile.mkdtemp(prefix="price-help-"))
+    def test_a_line_leads_to_the_quote_it_came_from(self):
+        """Each line names the request or order it came from, and links the
+        supplier's own quote — the proforma, for an import — where one is
+        filed (owner 2026-12-07)."""
+        filed = self.bought(self.hardware, "Hex bolt M12", "6",
+                            date(2026, 9, 1))
+        filed.quotation.file = SimpleUploadedFile(
+            "island-quote.pdf", b"%PDF-1.4 quote", "application/pdf")
+        filed.quotation.save(update_fields=["file"])
+        self.bought(self.timber, "Hex bolt M12 zinc", "7", date(2026, 9, 2))
+        ln = self.imported("Hex bolt M12 galvanised", "0.15",
+                           date(2026, 9, 3))
+        ln.order.proforma_invoice = SimpleUploadedFile(
+            "pi.pdf", b"%PDF-1.4 proforma", "application/pdf")
+        ln.order.save(update_fields=["proforma_invoice"])
+        rows = {r["supplier"]: r for r in self.find("bolt m12")["results"]}
+        local = rows["Island Hardware"]
+        self.assertEqual(local["ref"], filed.quotation.document.ref)
+        self.assertIn("island-quote", local["file_url"])
+        self.assertEqual(local["file_label"], "Supplier quote")
+        self.assertIsNone(rows["Reef Timber"]["file_url"])    # none filed
+        imp = rows[ln.order.supplier.name]
+        self.assertEqual(imp["ref"], ln.order.document.ref)
+        self.assertIn("pi", imp["file_url"])
+        self.assertEqual(imp["file_label"], "Proforma invoice")
 
     def test_it_writes_nothing(self):
         ln = self.bought(self.hardware, "Sealant", "20", date(2026, 6, 1))

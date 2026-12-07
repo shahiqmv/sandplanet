@@ -108,6 +108,9 @@ button {
 }
 .btn-danger:not(:disabled):hover { background: var(--red-bg); }
 
+/* A price lookup line opens the order it came from */
+.pl-row:hover td { background: var(--sky-soft); }
+
 /* Legacy raw <button style={...}> still gets a visible hover */
 main button:not(:disabled):not(.btn):hover { filter: brightness(0.94); }
 

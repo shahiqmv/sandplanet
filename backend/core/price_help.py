@@ -102,6 +102,17 @@ def _landed(line_ids):
             for k, (qty, value) in got.items() if qty}
 
 
+def _url(f):
+    """Where to open a filed document, or None. A file the storage cannot
+    give a link for is left out rather than failing the whole search."""
+    if not f:
+        return None
+    try:
+        return f.url
+    except Exception:  # noqa: BLE001 — a link is a nicety, never a failure
+        return None
+
+
 def _local_row(ql):
     q = ql.quotation
     doc = q.document
@@ -125,6 +136,8 @@ def _local_row(ql):
         "state": ("Bought" if ql.awarded and doc.status in BOUGHT
                   else "Quoted"),
         "landed_mvr": None,
+        # the supplier's own quote, as Purchasing filed it on the request
+        "file_url": _url(q.file), "file_label": "Supplier quote",
     }
 
 
@@ -145,6 +158,9 @@ def _import_row(ln, landed):
         "state": "Imported" if doc.status in ORDERED else "Import quote",
         "landed_mvr": landed.get(ln.id),
         "spec": ln.spec,
+        # for an import the supplier's quote is its proforma invoice
+        "file_url": _url(ln.order.proforma_invoice),
+        "file_label": "Proforma invoice",
     }
 
 
