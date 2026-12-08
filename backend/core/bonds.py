@@ -174,7 +174,10 @@ def raise_bond_pyr(bond, actor):
         _set_status(doc, "DIRECTOR_APPROVED", "CLEAR_TO_VOUCHER", actor,
                     "Commercial premium — no approval step; cleared to Finance")
         bond.pyr = doc
-        bond.status = ProjectBond.Status.PAYMENT_RAISED
+        # A policy already in hand stays issued: the payment follows it
+        # (owner 2026-12-08).
+        if bond.status != ProjectBond.Status.ISSUED:
+            bond.status = ProjectBond.Status.PAYMENT_RAISED
         bond.save(update_fields=["pyr", "status", "updated_at"])
     audit("project_bond", bond.id, "BOND_PYR_RAISED", actor=actor,
           detail={"pyr": doc.ref})
@@ -194,8 +197,14 @@ def on_pyr_paid(doc, user=None):
 # ---- issue the policy -----------------------------------------------------
 
 def issue_bond(bond, data, files, actor):
+    """The policy or bond as issued. Insurers and banks often issue it
+    before the premium is paid, and a cover may already be in force when it
+    is added (owner 2026-12-08): it is uploaded whenever it arrives, and the
+    premium payment, if there is one, carries on as it is."""
     if actor.role not in EDIT_ROLES:
         return "Not permitted."
+    if bond.status == ProjectBond.Status.CANCELLED:
+        return "This cover is cancelled."
     _apply(bond, data)     # policy_ref / issue_date / expiry_date
     if files and files.get("policy_file"):
         bond.policy_file = files["policy_file"]
@@ -229,8 +238,8 @@ def bond_dict(bond, request=None):
         "quote_ref": bond.quote_ref, "quote_date": bond.quote_date,
         "premium": bond.premium, "quote_file_url": url(bond.quote_file),
         "status": bond.status, "status_label": bond.get_status_display(),
-        "pyr_ref": pyr.ref if pyr else None,
-        "pyr_status": pyr.status if pyr else None,
+        "pyr_ref": pyr.ref if pyr and not pyr.is_void else None,
+        "pyr_status": pyr.status if pyr and not pyr.is_void else None,
         "policy_ref": bond.policy_ref, "policy_file_url": url(bond.policy_file),
         "issue_date": bond.issue_date, "expiry_date": bond.expiry_date,
         "notes": bond.notes,

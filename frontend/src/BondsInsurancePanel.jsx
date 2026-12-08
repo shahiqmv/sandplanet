@@ -4,7 +4,9 @@ import { Chip, buttonStyle, card, ghostButton, inputStyle, td, th } from "./ui.j
 
 // Project bonds & insurance (owner 2026-08-03): APB / Performance Bond / CAR /
 // Third-Party Liability. QS records the insurer quote → raises a PYR for the
-// premium → uploads the issued policy + expiry once paid.
+// premium → uploads the issued policy + expiry. The policy is uploaded
+// whenever it arrives — insurers and banks often issue before the premium is
+// paid, and a cover may already be in force (owner 2026-12-08).
 
 const KINDS = [
   ["APB", "Advance Payment Bond"],
@@ -64,8 +66,9 @@ export default function BondsInsurancePanel({ projectId, me }) {
           onClick={() => setAdding(true)}>+ Add cover</button>}
       </div>
       <p style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 4 }}>
-        Mark which covers this client requires. Record the insurer's quote,
-        raise the premium payment, then upload the issued policy &amp; expiry.
+        Mark which covers this client requires. Record the insurer's quote and
+        raise the premium payment. Upload the policy or bond as soon as it is
+        issued, before or after the premium is paid.
       </p>
 
       {error && <p style={{ color: "var(--red-fg)" }}>{error}</p>}
@@ -105,6 +108,9 @@ export default function BondsInsurancePanel({ projectId, me }) {
             {b.quote_file_url && <a href={b.quote_file_url} target="_blank"
               rel="noreferrer">📎 quote</a>}
             {b.pyr_ref && <span>PYR: <b>{b.pyr_ref}</b> ({b.pyr_status})</span>}
+            {b.status === "ISSUED" && b.premium && !b.pyr_ref && (
+              <span style={{ color: "#8a6d00" }}>premium not raised for
+                payment</span>)}
             {b.policy_file_url && <a href={b.policy_file_url} target="_blank"
               rel="noreferrer">📄 policy</a>}
             {b.policy_ref && <span>Policy: {b.policy_ref}</span>}
@@ -113,17 +119,25 @@ export default function BondsInsurancePanel({ projectId, me }) {
           {canEdit && b.status !== "CANCELLED" && (
             <div style={{ display: "flex", gap: 8, marginTop: 10,
               flexWrap: "wrap" }}>
-              {["REQUIRED", "QUOTED"].includes(b.status) &&
+              {(["REQUIRED", "QUOTED"].includes(b.status)
+                || (b.status === "ISSUED" && !b.pyr_ref)) &&
                 <button style={ghostButton} disabled={busy}
                   onClick={() => setQuoteId(quoteId === b.id ? null : b.id)}>
                   {b.premium ? "Edit quote" : "Record quote"}</button>}
-              {["REQUIRED", "QUOTED"].includes(b.status) && b.premium &&
+              {(["REQUIRED", "QUOTED"].includes(b.status)
+                || (b.status === "ISSUED" && !b.pyr_ref)) && b.premium &&
                 <button style={buttonStyle} disabled={busy}
                   onClick={() => raisePyr(b.id)}>Raise payment (PYR)</button>}
-              {b.status === "PAID" &&
-                <button style={buttonStyle} disabled={busy}
+              {b.status !== "ISSUED" &&
+                <button style={b.status === "PAID" ? buttonStyle
+                                                   : ghostButton}
+                  disabled={busy}
+                  title={b.status === "PAID" ? undefined
+                    : "Already issued by the insurer or bank? Upload it now "
+                      + "— the premium payment carries on as it is."}
                   onClick={() => setIssueId(issueId === b.id ? null : b.id)}>
-                  Upload issued policy</button>}
+                  {b.status === "EXPIRED" ? "Upload renewed policy"
+                    : "Upload policy"}</button>}
               {b.status === "ISSUED" &&
                 <button style={ghostButton} disabled={busy}
                   onClick={() => setIssueId(issueId === b.id ? null : b.id)}>
@@ -175,7 +189,7 @@ function CoverForm({ mode, bond, busy, onCancel, onSave }) {
   return (
     <div style={{ background: "var(--sky-soft, #eef6fb)", borderRadius: 8,
       padding: 12, marginTop: 10 }}>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)",
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
         gap: 10 }}>
         {mode === "add" && <label><span style={lbl}>Cover type</span>
           <select style={inputStyle} value={f.kind} onChange={set("kind")}>
@@ -226,7 +240,7 @@ function IssueForm({ bond, busy, onCancel, onSave }) {
   return (
     <div style={{ background: "var(--sky-soft, #eef6fb)", borderRadius: 8,
       padding: 12, marginTop: 10 }}>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)",
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))",
         gap: 10 }}>
         <label><span style={lbl}>Policy / bond ref</span>
           <input style={inputStyle} value={f.policy_ref}
