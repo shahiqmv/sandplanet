@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, apiUpload } from "./api.js";
 import { BTN, buttonStyle, ghostButton, inputStyle, td, th } from "./ui.jsx";
+import ProjectHandoverCertificate from "./ProjectHandoverCertificate.jsx";
 
 // Handover. The pack is opened WITH the project rather than at the end of it,
 // and records the app already holds — approved inspection requests, approved
@@ -128,21 +129,32 @@ export default function HandoverTab({ project, me }) {
     <section>
       <div style={{ display: "flex", gap: 14, flexWrap: "wrap",
                     alignItems: "center", marginBottom: 14 }}>
-        <div>
-          <div style={{ fontSize: 26, fontWeight: 700,
-                        fontFamily: "var(--font-mono, monospace)",
-                        color: "var(--navy)" }}>{c.pct}%</div>
-          <div style={{ fontSize: 12, color: "#5a6b78" }}>
-            {c.provided} of {c.required} submitted
-            {" · "}<strong>{c.accepted ?? 0} accepted</strong>
-            {c.returned > 0 && (
-              <strong style={{ color: "#a3271b" }}>
-                {" · "}{c.returned} returned</strong>
-            )}
+        {c.required === 0 ? (
+          // Every item marked not applicable: nothing is owed, which is not
+          // the same as nothing done (owner 2026-12-08).
+          <div>
+            <div style={{ fontSize: 16, fontWeight: 700,
+                          color: "var(--navy)" }}>No documents required</div>
+            <div style={{ fontSize: 12, color: "#5a6b78" }}>
+              The client is owed the handover itself, nothing more</div>
           </div>
-        </div>
-        <div style={{ flex: "1 1 220px", maxWidth: 320 }}>
-          <Bar pct={c.pct} /></div>
+        ) : (<>
+          <div>
+            <div style={{ fontSize: 26, fontWeight: 700,
+                          fontFamily: "var(--font-mono, monospace)",
+                          color: "var(--navy)" }}>{c.pct}%</div>
+            <div style={{ fontSize: 12, color: "#5a6b78" }}>
+              {c.provided} of {c.required} submitted
+              {" · "}<strong>{c.accepted ?? 0} accepted</strong>
+              {c.returned > 0 && (
+                <strong style={{ color: "#a3271b" }}>
+                  {" · "}{c.returned} returned</strong>
+              )}
+            </div>
+          </div>
+          <div style={{ flex: "1 1 220px", maxWidth: 320 }}>
+            <Bar pct={c.pct} /></div>
+        </>)}
         <div style={{ fontSize: 13, color: "#5a6b78" }}>
           {dossier.taking_over_on ? (
             <>Taken over <strong>{dossier.taking_over_on}</strong>
@@ -233,6 +245,25 @@ function PackTab({ project, me, dossier, onChanged, onError }) {
     } catch (e) { onError(e.message); }
   }
 
+  // Some clients want no documents at all — only the handover (owner
+  // 2026-12-08). One step stands the whole checklist down; documents that
+  // already went to the client are left as they are.
+  async function noDocuments(noneOwed) {
+    const ask = noneOwed
+      ? "Mark every document still owed as not applicable? Documents "
+        + "already sent to the client are left as they are."
+      : "Put every item marked not applicable back on the list as required?";
+    if (!window.confirm(ask)) return;
+    try {
+      await api(`/projects/${project.id}/handover/no-documents`,
+                { method: "POST", body: { none_owed: noneOwed } });
+      onChanged();
+    } catch (e) { onError(e.message); }
+  }
+  const canDecide = CAN_CLOSE.includes(me.role);
+  const owed = dossier.items.some((i) => i.status === "REQUIRED");
+  const standDown = dossier.items.some((i) => i.status === "NOT_APPLICABLE");
+
   const bySection = {};
   for (const item of dossier.items) {
     (bySection[item.section] = bySection[item.section] || []).push(item);
@@ -249,6 +280,16 @@ function PackTab({ project, me, dossier, onChanged, onError }) {
           {candidates.length} record{candidates.length === 1 ? "" : "s"} ready
           to pull in
         </button>
+        {canDecide && owed && (
+          <button onClick={() => noDocuments(true)}
+                  title={"For a client who wants no as-builts, manuals or "
+                         + "certificates — only the handover itself"}
+                  style={{ ...ghostButton, marginLeft: "auto" }}>
+            No documents required</button>)}
+        {canDecide && !owed && standDown && (
+          <button onClick={() => noDocuments(false)}
+                  style={{ ...ghostButton, marginLeft: "auto" }}>
+            Put the checklist back</button>)}
       </div>
 
       {showCandidates && (
@@ -754,14 +795,15 @@ function SnagTab({ project, me, onChanged, onError }) {
   }, [project.id, openOnly]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(load, [load]);
 
-  async function setStatus(snag, status) {
+  async function patch(snag, body) {
     try {
-      await api(`/handover/snags/${snag.id}`,
-                { method: "PATCH", body: { status } });
+      await api(`/handover/snags/${snag.id}`, { method: "PATCH", body });
       load();
       onChanged();
     } catch (e) { onError(e.message); }
   }
+  const setStatus = (snag, status) => patch(snag, { status });
+  const live = (s) => ["OPEN", "IN_PROGRESS", "FIXED"].includes(s.status);
 
   return (
     <>
@@ -786,12 +828,14 @@ function SnagTab({ project, me, onChanged, onError }) {
           <th style={{ ...th, width: 100 }}>Ref</th>
           <th style={{ ...th, width: 160 }}>Where</th>
           <th style={th}>Defect</th>
+          <th style={{ ...th, width: 96 }}
+              title="A major snag still open holds the handover">Class</th>
           <th style={{ ...th, width: 100 }}>Due</th>
           <th style={{ ...th, width: 180 }}>Status</th>
         </tr></thead>
         <tbody>
           {rows.length === 0 && (
-            <tr><td colSpan={5} style={{ ...td, color: "#8a97a1" }}>
+            <tr><td colSpan={6} style={{ ...td, color: "#8a97a1" }}>
               {openOnly ? "Nothing open." : "No snags."}</td></tr>
           )}
           {rows.map((s) => (
@@ -810,6 +854,19 @@ function SnagTab({ project, me, onChanged, onError }) {
                   {s.owner_name && ` · ${s.owner_name}`}
                   {s.owner_note && ` · ${s.owner_note}`}
                 </div>
+              </td>
+              <td style={td}>
+                {live(s) ? (
+                  <select value={s.severity}
+                          onChange={(e) => patch(s, { severity: e.target.value })}
+                          style={{ ...inputStyle, padding: "3px 6px",
+                                   fontSize: 12.5,
+                                   color: s.severity === "MAJOR"
+                                     ? "#a3271b" : undefined }}>
+                    <option value="MINOR">Minor</option>
+                    <option value="MAJOR">Major</option>
+                  </select>
+                ) : (s.severity === "MAJOR" ? "Major" : "Minor")}
               </td>
               <td style={td}>{s.due_date || "—"}</td>
               <td style={td}>
@@ -836,7 +893,8 @@ function SnagForm({ project, onClose, onSaved, onError }) {
   const today = new Date().toISOString().slice(0, 10);
   const [f, setF] = useState({ location: "", discipline: "FINISHES",
                                description: "", raised_on: today,
-                               due_date: "", owner_note: "" });
+                               due_date: "", owner_note: "",
+                               severity: "MINOR" });
   const [photo, setPhoto] = useState(null);
   const [busy, setBusy] = useState(false);
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
@@ -870,6 +928,15 @@ function SnagForm({ project, onClose, onSaved, onError }) {
             {DISCIPLINES.map(([v, l]) => (
               <option key={v} value={v}>{l}</option>
             ))}
+          </select>
+        </label>
+        <label style={{ fontSize: 13 }}
+               title="A major snag still open holds the handover">Class
+          <select value={f.severity}
+                  onChange={(e) => set("severity", e.target.value)}
+                  style={inputStyle}>
+            <option value="MINOR">Minor</option>
+            <option value="MAJOR">Major — holds the handover</option>
           </select>
         </label>
         <label style={{ fontSize: 13 }}>Due
@@ -919,15 +986,33 @@ function MilestoneTab({ project, me, dossier, onChanged, onError }) {
   async function save() {
     setBusy(true); onError(null);
     try {
+      // on the certificate, its date is not this form's to send
+      const body = { ...f };
+      if (dossier.certificate_status) {
+        delete body.taking_over_on;
+        delete body.taking_over_ref;
+      }
       await api(`/projects/${project.id}/handover/milestones`,
-                { method: "POST", body: f });
+                { method: "POST", body });
       onChanged();
     } catch (e) { onError(e.message); } finally { setBusy(false); }
   }
 
+  // While the project goes over on Planet's own certificate, its date and
+  // reference are the certificate's — set by the handover, not typed here.
+  const onCert = !!dossier.certificate_status;
   return (
+    <div>
+    <ProjectHandoverCertificate project={project} onChanged={onChanged} />
     <div style={{ maxWidth: 620 }}>
+      <h3 style={{ fontSize: 14, margin: "0 0 4px", color: "var(--navy)" }}>
+        Dates</h3>
       <p style={{ fontSize: 13, color: "#5a6b78" }}>
+        {onCert
+          ? "The taking-over date and reference come from the handover "
+            + "certificate above. "
+          : "If the client issued its own certificate instead, record its "
+            + "date and reference here. "}
         Recording taking-over starts the defects-liability clock
         {project.defects_liability_months
           ? ` (${project.defects_liability_months} months on this contract)`
@@ -941,12 +1026,16 @@ function MilestoneTab({ project, me, dossier, onChanged, onError }) {
                  style={inputStyle} />
         </label>
         <label style={{ fontSize: 13 }}>Taken over on
-          <input type="date" value={f.taking_over_on} disabled={!canClose}
+          <input type="date"
+                 value={onCert ? dossier.taking_over_on || "" : f.taking_over_on}
+                 disabled={!canClose || onCert}
                  onChange={(e) => set("taking_over_on", e.target.value)}
                  style={inputStyle} />
         </label>
         <label style={{ fontSize: 13 }}>Certificate ref
-          <input value={f.taking_over_ref} disabled={!canClose}
+          <input value={onCert ? dossier.taking_over_ref || ""
+                                : f.taking_over_ref}
+                 disabled={!canClose || onCert}
                  onChange={(e) => set("taking_over_ref", e.target.value)}
                  style={inputStyle} />
         </label>
@@ -970,6 +1059,7 @@ function MilestoneTab({ project, me, dossier, onChanged, onError }) {
                 style={{ ...buttonStyle, marginTop: 12 }}>
           {busy ? "Saving…" : "Save"}</button>
       )}
+    </div>
     </div>
   );
 }

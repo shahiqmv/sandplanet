@@ -9142,6 +9142,12 @@ def handover_file_path(instance, filename):
             f"{instance.pk or 'new'}-{filename}")
 
 
+def project_handover_path(instance, filename):
+    import uuid
+    ext = ("." + filename.rsplit(".", 1)[1].lower()[:6]) if "." in filename else ""
+    return f"handover/projects/{uuid.uuid4().hex[:14]}{ext}"
+
+
 class HandoverDossier(models.Model):
     project = models.OneToOneField(Project, on_delete=models.CASCADE,
                                    related_name="handover")
@@ -9156,6 +9162,37 @@ class HandoverDossier(models.Model):
     taking_over_ref = models.CharField(max_length=60, blank=True)
     making_good_on = models.DateField(null=True, blank=True)
     making_good_ref = models.CharField(max_length=60, blank=True)
+
+    # The handover certificate for the whole project (owner 2026-12-08):
+    # offered → inspected jointly → taken over on a certificate Planet
+    # prints, as a unit is handed over on its own. It does not wait for the
+    # document pack — what is still owed prints as documents to follow — and
+    # a major snag still open holds it. Blank status = not started.
+    class CertificateStatus(models.TextChoices):
+        OFFERED = "OFFERED", "Offered for handover"
+        INSPECTED = "INSPECTED", "Inspected"
+        TAKEN_OVER = "TAKEN_OVER", "Taken over"
+
+    certificate_status = models.CharField(
+        max_length=12, choices=CertificateStatus.choices, blank=True)
+    certificate_no = models.CharField(max_length=30, blank=True)
+    offered_on = models.DateField(null=True, blank=True)
+    offered_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    proposed_inspection = models.DateField(null=True, blank=True)
+    offer_notes = models.TextField(blank=True)
+    inspected_on = models.DateField(null=True, blank=True)
+    client_attendees = models.TextField(blank=True)
+    our_attendees = models.TextField(blank=True)
+    inspection_notes = models.TextField(blank=True)
+    # the client has no login: who signed for them, in whose words
+    client_signatory = models.CharField(max_length=120, blank=True)
+    client_position = models.CharField(max_length=120, blank=True)
+    signed_copy = models.FileField(upload_to=project_handover_path,
+                                   null=True, blank=True)
+    taken_over_recorded_by = models.ForeignKey(
+        User, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="+")
 
     def defects_liability_ends(self):
         """When the DLP runs out — the clock the audit found was never

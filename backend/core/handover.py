@@ -558,7 +558,21 @@ def snag_summary(dossier):
 @transaction.atomic
 def record_milestone(dossier, data, user):
     """Taking-over and making-good. Recording taking-over starts the
-    defects-liability clock, which previously did not exist."""
+    defects-liability clock, which previously did not exist.
+
+    Returns an error, or None. Once the project is going over on Planet's own
+    certificate (core/project_handover.py) its date and reference are that
+    certificate's, set by the handover itself — not typed over here."""
+    if dossier.certificate_status:
+        for field in ("taking_over_on", "taking_over_ref"):
+            if field not in data:
+                continue
+            wanted = (_as_date(data[field]) if field == "taking_over_on"
+                      else (data[field] or ""))
+            if wanted != getattr(dossier, field):
+                return ("The project is being handed over on certificate "
+                        f"{dossier.certificate_no or 'PHC'} — its date is "
+                        "recorded with the handover, above.")
     changed = []
     for field in ("taking_over_on", "making_good_on"):
         if field in data:
@@ -577,4 +591,24 @@ def record_milestone(dossier, data, user):
               actor=user,
               detail={"fields": sorted(changed),
                       "dlp_ends": str(dossier.defects_liability_ends() or "")})
-    return dossier
+    return None
+
+
+@transaction.atomic
+def set_no_documents(dossier, none_owed, user):
+    """Some clients want no as-builts, manuals or certificates — only the
+    handover itself (owner 2026-12-08). One step marks every document still
+    simply owed as not applicable; documents that already went to the client,
+    or came back from them, are left as they are. The other way puts every
+    item marked not applicable back on the list."""
+    if none_owed:
+        items = dossier.items.filter(status="REQUIRED")
+        to = "NOT_APPLICABLE"
+    else:
+        items = dossier.items.filter(status="NOT_APPLICABLE")
+        to = "REQUIRED"
+    n = items.update(status=to)
+    audit("project", dossier.project_id,
+          "HANDOVER_NO_DOCUMENTS" if none_owed else "HANDOVER_CHECKLIST_BACK",
+          actor=user, detail={"items": n})
+    return n

@@ -5,7 +5,7 @@ from rest_framework.parsers import (FormParser, JSONParser,
                                     MultiPartParser)
 from rest_framework.response import Response
 
-from . import handover
+from . import handover, project_handover
 from .models import (HandoverDossier, HandoverItem, HandoverTransmittal,
                      HandoverTransmittalLine, Project, SnagItem)
 from .permissions import scoped_site_ids
@@ -112,7 +112,7 @@ class DossierSerializer(serializers.ModelSerializer):
                   "target_date", "notes", "taking_over_on",
                   "taking_over_ref", "making_good_on", "making_good_ref",
                   "items", "completeness", "snags", "dlp_ends",
-                  "transmittals"]
+                  "transmittals", "certificate_status", "certificate_no"]
 
     def get_transmittals(self, obj):
         return handover.transmittal_summary(obj)
@@ -230,8 +230,92 @@ def dossier_milestones(request, pk):
     if request.user.role not in handover.CLOSER_ROLES:
         return Response({"detail": "A PM, QS or Director records taking-over."},
                         status=403)
-    handover.record_milestone(d, request.data, request.user)
+    problem = handover.record_milestone(d, request.data, request.user)
+    if problem:
+        return Response({"detail": problem}, status=400)
     return Response(DossierSerializer(d).data)
+
+
+@api_view(["POST"])
+def dossier_no_documents(request, pk):
+    """{"none_owed": true} — nothing to hand over but the works themselves;
+    false puts the checklist back."""
+    d, err = _dossier(request, pk)
+    if err:
+        return err
+    if request.user.role not in handover.CLOSER_ROLES:
+        return Response({"detail": "A PM, QS or Director decides what the "
+                                   "client is owed."}, status=403)
+    handover.set_no_documents(d, bool(request.data.get("none_owed")),
+                              request.user)
+    return Response(DossierSerializer(HandoverDossier.objects.get(
+        pk=d.pk)).data)
+
+
+# ---- the project's handover certificate (core/project_handover.py) -------
+
+@api_view(["GET"])
+def certificate(request, pk):
+    d, err = _dossier(request, pk)
+    if err:
+        return err
+    return Response(project_handover.detail(d, request.user))
+
+
+@api_view(["POST"])
+@parser_classes([JSONParser, MultiPartParser, FormParser])
+def certificate_action(request, pk, action):
+    d, err = _dossier(request, pk)
+    if err:
+        return err
+    role, svc = request.user.role, project_handover
+    if action in ("take-over", "step-back"):
+        if role not in svc.TAKE_OVER_ROLES:
+            return Response({"detail": "A PM, QS or Director records the "
+                                       "taking-over and takes a step back."},
+                            status=403)
+    elif role not in svc.RECORD_ROLES:
+        return Response({"detail": "Not allowed."}, status=403)
+    if action == "offer":
+        msg = svc.offer(d, request.data, request.user)
+    elif action == "inspect":
+        msg = svc.record_inspection(d, request.data, request.user)
+    elif action == "take-over":
+        msg = svc.take_over(d, request.data, request.user,
+                            signed_copy=request.FILES.get("signed_copy"))
+    elif action == "signed-copy":
+        msg = svc.attach_signed_copy(d, request.FILES.get("signed_copy"),
+                                     request.user)
+    elif action == "step-back":
+        msg = svc.step_back(d, request.data.get("reason"), request.user)
+    else:
+        return Response({"detail": "Unknown action."}, status=404)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    d = HandoverDossier.objects.get(pk=d.pk)
+    return Response({"certificate": svc.detail(d, request.user),
+                     "dossier": DossierSerializer(d).data})
+
+
+@api_view(["GET"])
+def certificate_pdf(request, pk):
+    """The certificate the client signs, from the inspection on."""
+    d, err = _dossier(request, pk)
+    if err:
+        return err
+    if d.certificate_status in ("", "OFFERED"):
+        return Response({"detail": "The certificate is issued once the joint "
+                                   "inspection is recorded."}, status=400)
+    from django.template.loader import render_to_string
+    from django.utils import timezone
+
+    from . import pdf as pdf_mod
+    from .views_payroll import _pdf_response
+    html = render_to_string("pdf/project_handover_certificate.html", {
+        **project_handover.pdf_context(d),
+        "logo_src": pdf_mod.logo_src(), "co": pdf_mod.company_info(),
+        "printed_at": timezone.localtime()})
+    return _pdf_response(html, f"{d.certificate_no}.pdf")
 
 
 def _transmittal(request, pk):
