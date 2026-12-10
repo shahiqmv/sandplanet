@@ -794,7 +794,7 @@ class TenderProcessTests(GateMixin, TestCase):
         self.act("query-issue", {"query_id": q["id"]})
         r = self.act("query-question", {"query_id": q["id"], "question": "B?"})
         self.assertEqual(r.status_code, 400)
-        self.assertIn("already gone to the client", r.data["detail"])
+        self.assertIn("is with the client", r.data["detail"])
 
     def test_answers_land_per_question_not_per_sheet(self):
         """A client commonly answers three of five, and a sheet marked simply

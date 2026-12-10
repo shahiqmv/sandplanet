@@ -4386,6 +4386,11 @@ class TenderQuery(models.Model):
     issued_at = models.DateTimeField(null=True, blank=True)
     responded_on = models.DateField(null=True, blank=True)
     client_ref = models.CharField(max_length=60, blank=True)  # their reply ref
+    # How many times the sheet has gone to the client. A sheet taken back to
+    # be corrected goes out again under the same reference marked Rev 1,
+    # Rev 2… so the client can tell it from the one they already hold
+    # (owner 2026-12-10).
+    issue_count = models.PositiveSmallIntegerField(default=0)
     created_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
                                    blank=True, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -4401,6 +4406,21 @@ class TenderQuery(models.Model):
     def ref(self):
         """Cited to the client as TDR-SJR-001-TQ01."""
         return f"{self.tender.document.ref}-TQ{self.number:02d}"
+
+    @property
+    def revision(self):
+        """0 for the sheet as first issued; 1, 2… for one sent again after
+        being taken back. A sheet being corrected shows the revision it
+        will go out as."""
+        n = self.issue_count - 1 if self.is_issued else self.issue_count
+        return max(n, 0)
+
+    @property
+    def cited_ref(self):
+        """The reference as the sheet prints it: with its revision, once it
+        has one."""
+        r = self.revision
+        return f"{self.ref} Rev {r}" if r else self.ref
 
     @property
     def is_issued(self):

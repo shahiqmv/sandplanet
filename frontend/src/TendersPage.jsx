@@ -1392,6 +1392,35 @@ function Queries({ t, can, busy, act }) {
   const [answering, setAnswering] = useState(null);
   const [ans, setAns] = useState("");
   const [xlsErr, setXlsErr] = useState(null);
+  // A sheet that has not gone out — or has been taken back — can be put
+  // right: a question reworded or removed, the subject changed, the whole
+  // sheet deleted if the client never had it (owner 2026-12-10).
+  const [editing, setEditing] = useState(null);     // question id
+  const [edit, setEdit] = useState({ question: "", reference: "" });
+  const [subjectOf, setSubjectOf] = useState(null); // sheet id
+  const [subjectText, setSubjectText] = useState("");
+  const link = { ...ghostButton, padding: "1px 6px", fontSize: 11 };
+
+  function takeBack(qq) {
+    const next = `Rev ${qq.revision + 1}`;
+    if (!window.confirm(
+      `${qq.ref} is with the client. Take it back to correct it?\n\n`
+      + `When you issue it again it goes out as ${qq.ref} ${next}, so the `
+      + "client can tell it from the one they already hold. Questions "
+      + "they have answered keep their wording.")) return;
+    act("query-take-back", { query_id: qq.id });
+  }
+  function removeQuestion(qq, it) {
+    if (!window.confirm(`Remove question ${it.number} from ${qq.ref}? `
+      + "The questions after it move up.")) return;
+    act("query-question-remove", { query_id: qq.id, item_id: it.id });
+  }
+  function removeSheet(qq) {
+    if (!window.confirm(`Delete ${qq.ref} and its `
+      + `${plural((qq.items || []).length, "question")}? It has not been `
+      + "sent to the client.")) return;
+    act("query-remove", { query_id: qq.id });
+  }
 
   return (
     <div>
@@ -1414,11 +1443,36 @@ function Queries({ t, can, busy, act }) {
                                   padding: "8px 0" }}>
           <div style={{ display: "flex", gap: 8, alignItems: "baseline",
                         flexWrap: "wrap" }}>
-            <strong style={{ fontFamily: "var(--font-mono)" }}>{qq.ref}</strong>
-            {qq.subject && <span>{qq.subject}</span>}
+            <strong style={{ fontFamily: "var(--font-mono)" }}>
+              {qq.cited_ref || qq.ref}</strong>
+            {subjectOf === qq.id ? (
+              <span style={{ display: "inline-flex", gap: 6,
+                             flex: "1 1 220px" }}>
+                <input value={subjectText} autoFocus
+                       placeholder="What the sheet concerns"
+                       onChange={(e) => setSubjectText(e.target.value)}
+                       style={{ ...inputStyle, flex: 1 }} />
+                <button style={link} disabled={busy}
+                        onClick={() => { act("query-edit",
+                          { query_id: qq.id, subject: subjectText });
+                          setSubjectOf(null); }}>Save</button>
+                <button style={link}
+                        onClick={() => setSubjectOf(null)}>Cancel</button>
+              </span>
+            ) : (
+              <>
+                {qq.subject && <span>{qq.subject}</span>}
+                {can && !qq.issued && (
+                  <button style={link}
+                          onClick={() => { setSubjectOf(qq.id);
+                            setSubjectText(qq.subject || ""); }}>
+                    {qq.subject ? "Edit subject" : "Add a subject"}</button>)}
+              </>)}
             {qq.issued
               ? <Chip tone="ok">issued {day(qq.issued_at)}</Chip>
-              : <Chip tone="info">drafting</Chip>}
+              : qq.sent_before
+                ? <Chip tone="warn">taken back — being corrected</Chip>
+                : <Chip tone="info">drafting</Chip>}
             <span style={{ fontSize: 12, color: "var(--muted)" }}>
               {qq.answered}/{(qq.items || []).length} answered</span>
             {qq.client_ref && (
@@ -1441,13 +1495,55 @@ function Queries({ t, can, busy, act }) {
             <div key={it.id} style={{ marginTop: 5, paddingLeft: 10,
                                       borderLeft: "2px solid var(--sp-border)",
                                       fontSize: 13 }}>
-              <div><strong>{it.number}.</strong> {it.question}
-                {it.reference && (
-                  <span style={{ color: "var(--muted)", fontSize: 11.5 }}>
-                    {" "}(ref {it.reference})</span>)}</div>
-              {it.answer
+              {editing === it.id ? (
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap",
+                              alignItems: "flex-start" }}>
+                  <strong style={{ paddingTop: 6 }}>{it.number}.</strong>
+                  <textarea value={edit.question} autoFocus rows={2}
+                            onChange={(e) => setEdit({ ...edit,
+                              question: e.target.value })}
+                            style={{ ...inputStyle, flex: "1 1 260px",
+                                     resize: "vertical" }} />
+                  <input value={edit.reference}
+                         placeholder="Drawing / clause"
+                         onChange={(e) => setEdit({ ...edit,
+                           reference: e.target.value })}
+                         style={{ ...inputStyle, width: 140 }} />
+                  <Btn disabled={busy || !edit.question.trim()}
+                       onClick={() => { act("query-question-edit",
+                         { query_id: qq.id, item_id: it.id, ...edit });
+                         setEditing(null); }}>Save</Btn>
+                  <Btn variant="ghost" onClick={() => setEditing(null)}>
+                    Cancel</Btn>
+                </div>
+              ) : (
+                <div><strong>{it.number}.</strong> {it.question}
+                  {it.reference && (
+                    <span style={{ color: "var(--muted)", fontSize: 11.5 }}>
+                      {" "}(ref {it.reference})</span>)}
+                  {can && !qq.issued && !it.answer && (
+                    <span style={{ marginLeft: 8, whiteSpace: "nowrap" }}>
+                      <button style={link} disabled={busy}
+                              onClick={() => { setEditing(it.id);
+                                setEdit({ question: it.question,
+                                          reference: it.reference || "" }); }}>
+                        Edit</button>{" "}
+                      <button style={{ ...link, color: "#a3271b" }}
+                              disabled={busy}
+                              onClick={() => removeQuestion(qq, it)}>
+                        Remove</button>
+                    </span>)}
+                </div>)}
+              {it.answer && answering !== it.id
                 ? <div style={{ color: "var(--muted)", marginTop: 2 }}>
-                    ↳ {it.answer} · {day(it.answered_on)}</div>
+                    ↳ {it.answer} · {day(it.answered_on)}
+                    {can && (
+                      <button style={{ ...link, marginLeft: 8 }}
+                              title="Correct what was typed for the client's answer"
+                              onClick={() => { setAnswering(it.id);
+                                setAns(it.answer); }}>
+                        Correct the answer</button>)}
+                  </div>
                 : can && (answering === it.id ? (
                     <div style={{ display: "flex", gap: 6, marginTop: 4 }}>
                       <input value={ans} autoFocus
@@ -1459,6 +1555,9 @@ function Queries({ t, can, busy, act }) {
                              { query_id: qq.id, item_id: it.id,
                                answer: ans }); setAnswering(null);
                              setAns(""); }}>Save</Btn>
+                      <Btn variant="ghost"
+                           onClick={() => { setAnswering(null);
+                             setAns(""); }}>Cancel</Btn>
                     </div>
                   ) : (
                     <button style={{ ...ghostButton, padding: "1px 6px",
@@ -1487,7 +1586,21 @@ function Queries({ t, can, busy, act }) {
                      setQ({ question: "", reference: "" }); }}>Add</Btn>
               <Btn disabled={busy || !(qq.items || []).length}
                    onClick={() => act("query-issue", { query_id: qq.id })}>
-                Issue to the client</Btn>
+                {qq.sent_before
+                  ? `Issue again as Rev ${qq.revision}`
+                  : "Issue to the client"}</Btn>
+              {!qq.sent_before && (
+                <button style={{ ...ghostButton, color: "#a3271b" }}
+                        disabled={busy} onClick={() => removeSheet(qq)}>
+                  Delete this sheet</button>)}
+            </div>)}
+          {can && qq.issued && (
+            <div style={{ marginTop: 8 }}>
+              <button style={{ ...ghostButton, fontSize: 12 }}
+                      disabled={busy} onClick={() => takeBack(qq)}
+                      title={"Correct a question, remove one or add one, "
+                             + "then issue the sheet again as a revision"}>
+                ↩ Take back to edit</button>
             </div>)}
         </div>))}
 

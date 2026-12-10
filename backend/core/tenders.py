@@ -1859,8 +1859,8 @@ def add_question(t, query_id, data, actor):
     if q is None:
         return None, "That query is not on this tender."
     if q.is_issued:
-        return None, (f"{q.ref} has already gone to the client. Open a new "
-                      "query for anything further.")
+        return None, (f"{q.ref} is with the client. Take it back to add to "
+                      "it, or open a new query.")
     text = (data.get("question") or "").strip()
     if not text:
         return None, "What is the question?"
@@ -1872,22 +1872,135 @@ def add_question(t, query_id, data, actor):
     return item, None
 
 
+_WITH_CLIENT = ("{ref} is with the client. Take it back to correct it — it "
+                "goes out again marked as a revision.")
+_ANSWERED = ("The client has answered question {n} — its wording stays, as "
+             "what they answered.")
+
+
+def _draft_item(t, query_id, item_id):
+    """The question, on a sheet that can still be changed, or the reason
+    not: (query, item, error)."""
+    q = t.queries.filter(pk=query_id).first()
+    if q is None:
+        return None, None, "That query is not on this tender."
+    if q.is_issued:
+        return q, None, _WITH_CLIENT.format(ref=q.ref)
+    item = q.items.filter(pk=item_id).first()
+    if item is None:
+        return q, None, "That question is not on this query."
+    if item.is_answered:
+        return q, item, _ANSWERED.format(n=item.number)
+    return q, item, None
+
+
+@transaction.atomic
+def edit_question(t, query_id, item_id, data, actor):
+    """Reword a question, or change the drawing or clause it cites, on a
+    sheet that has not gone out — or has been taken back (owner 2026-12-10:
+    a sheet went out with a slip in it and nothing on it could be put
+    right)."""
+    q, item, msg = _draft_item(t, query_id, item_id)
+    if msg:
+        return None, msg
+    text = (data.get("question") or "").strip()
+    if not text:
+        return None, "What is the question?"
+    item.question = text
+    if "reference" in data:
+        item.reference = (data.get("reference") or "").strip()[:160]
+    item.save(update_fields=["question", "reference"])
+    audit("tender", t.id, "TENDER_QUERY_QUESTION_EDITED", actor=actor,
+          detail={"ref": q.ref, "question": item.number})
+    return item, None
+
+
+@transaction.atomic
 def remove_question(t, query_id, item_id, actor):
+    """Take a question off a sheet that can still be changed. Those after
+    it move up, so the sheet never prints 1, 2, 4."""
+    q, item, msg = _draft_item(t, query_id, item_id)
+    if msg:
+        return msg
+    was = item.number
+    _reopen_points(t, [item.id])
+    item.delete()
+    # upwards in order, so no two ever hold the same number on the way
+    for it in q.items.filter(number__gt=was).order_by("number"):
+        it.number -= 1
+        it.save(update_fields=["number"])
+    audit("tender", t.id, "TENDER_QUERY_QUESTION_REMOVED", actor=actor,
+          detail={"ref": q.ref, "question": was})
+    return None
+
+
+def _reopen_points(t, item_ids):
+    """A bill-check point that was settled by putting it to the client is
+    open again once its question is taken off the sheet — otherwise it would
+    read as dealt with when nobody is going to be asked."""
+    t.flags.filter(query_item_id__in=item_ids, status="ACCEPTED").update(
+        status="OPEN", decided_by=None, decided_at=None)
+
+
+def edit_query(t, query_id, data, actor):
+    """Change what a sheet says it concerns, before it goes."""
+    q = t.queries.filter(pk=query_id).first()
+    if q is None:
+        return None, "That query is not on this tender."
+    if q.is_issued:
+        return None, _WITH_CLIENT.format(ref=q.ref)
+    q.subject = (data.get("subject") or "").strip()[:200]
+    q.save(update_fields=["subject"])
+    return q, None
+
+
+@transaction.atomic
+def reopen_query(t, query_id, actor):
+    """Take an issued sheet back to correct it.
+
+    It was final once issued — "questions are not reworded, and anything
+    further is a new query" — which left a sheet sent with a slip in it
+    beyond repair (owner 2026-12-10). It can now be taken back, corrected
+    and issued again. The client may already hold the first one, so the
+    next goes out under the same reference marked Rev 1, Rev 2…; and a
+    question the client has answered keeps its wording."""
+    q = t.queries.filter(pk=query_id).first()
+    if q is None:
+        return None, "That query is not on this tender."
+    if not q.is_issued:
+        return None, f"{q.ref} has not been issued."
+    if t.document.status not in OPEN_STATUSES:
+        return None, "This tender is closed."
+    was = q.issued_at
+    q.issued_at = None
+    q.save(update_fields=["issued_at"])
+    audit("tender", t.id, "TENDER_QUERY_TAKEN_BACK", actor=actor,
+          detail={"ref": q.ref, "issued": was.date().isoformat(),
+                  "next": q.cited_ref,
+                  "answered": q.answered_count})
+    return q, None
+
+
+@transaction.atomic
+def remove_query(t, query_id, actor):
+    """Delete a whole sheet — only one the client has never been sent."""
     q = t.queries.filter(pk=query_id).first()
     if q is None:
         return "That query is not on this tender."
-    if q.is_issued:
-        return f"{q.ref} has already gone to the client."
-    item = q.items.filter(pk=item_id).first()
-    if item is None:
-        return "That question is not on this query."
-    item.delete()
+    if q.issue_count or q.is_issued:
+        return (f"{q.ref} has been sent to the client, so it stays on the "
+                "record. Take it back to correct it.")
+    ref, n = q.ref, q.items.count()
+    _reopen_points(t, list(q.items.values_list("id", flat=True)))
+    q.delete()
+    audit("tender", t.id, "TENDER_QUERY_REMOVED", actor=actor,
+          detail={"ref": ref, "questions": n})
     return None
 
 
 def issue_query(t, query_id, actor):
-    """Send the sheet. After this it is what the client holds: questions are
-    not reworded, and anything further is a new query."""
+    """Send the sheet. After this it is what the client holds; to correct it
+    it is taken back (`reopen_query`) and sent again as a revision."""
     q = t.queries.filter(pk=query_id).first()
     if q is None:
         return None, "That query is not on this tender."
@@ -1897,9 +2010,10 @@ def issue_query(t, query_id, actor):
         return None, "Add at least one question before issuing it."
     from django.utils import timezone
     q.issued_at = timezone.now()
-    q.save(update_fields=["issued_at"])
+    q.issue_count += 1
+    q.save(update_fields=["issued_at", "issue_count"])
     audit("tender", t.id, "TENDER_QUERY_ISSUED", actor=actor,
-          detail={"ref": q.ref, "questions": q.items.count()})
+          detail={"ref": q.cited_ref, "questions": q.items.count()})
     return q, None
 
 
@@ -1955,7 +2069,7 @@ def query_context(q):
         return d.strftime("%d %b %Y") if d else ""
     return {
         "mark_src": mark_src(), "font_dir": _font_dir(),
-        "co": company_info(), "ref": q.ref,
+        "co": company_info(), "ref": q.cited_ref,
         "issue_date": fdate(q.issued_at.date() if q.issued_at else q.raised_on),
         "q": q, "tender": t, "site": t.document.site,
         "items": list(q.items.all()),

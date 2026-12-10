@@ -150,6 +150,10 @@ def _row(t, full=False):
                                    for a in e.photos.all()]}
                        for e in t.events.all()],
             "queries": [{"id": q.id, "number": q.number, "ref": q.ref,
+                         # with its revision, once it has been sent twice
+                         "cited_ref": q.cited_ref, "revision": q.revision,
+                         # never sent: the whole sheet can still be deleted
+                         "sent_before": q.issue_count > 0,
                          "subject": q.subject, "raised_on": q.raised_on,
                          "issued_at": q.issued_at, "issued": q.is_issued,
                          "client_ref": q.client_ref,
@@ -307,6 +311,18 @@ def tender_action(request, pk, action):
     elif action == "query-question-remove":
         msg = svc.remove_question(t, request.data.get("query_id"),
                                   request.data.get("item_id"), request.user)
+    elif action == "query-question-edit":
+        _i, msg = svc.edit_question(t, request.data.get("query_id"),
+                                    request.data.get("item_id"),
+                                    request.data, request.user)
+    elif action == "query-edit":
+        _q, msg = svc.edit_query(t, request.data.get("query_id"),
+                                 request.data, request.user)
+    elif action == "query-take-back":
+        _q, msg = svc.reopen_query(t, request.data.get("query_id"),
+                                   request.user)
+    elif action == "query-remove":
+        msg = svc.remove_query(t, request.data.get("query_id"), request.user)
     elif action == "query-issue":
         _q, msg = svc.issue_query(t, request.data.get("query_id"),
                                   request.user)
