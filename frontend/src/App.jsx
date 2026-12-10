@@ -867,6 +867,16 @@ export default function App() {
         setHoPage("procurement-schedule");
         return;
       }
+      // A tender opens on the tender itself — its offer, bill and
+      // approvals — not as a bare form. An approver's alert, and the link
+      // sent with an approval summary, both arrive here (owner 2026-12-10).
+      if (doc.doc_type === "TDR" && doc.tender_id) {
+        setDocView(null);
+        setOpenSite(null);
+        setTenderToOpen(doc.tender_id);
+        setHoPage("tenders");
+        return;
+      }
       if (doc.doc_type === "IPR") {
         setDocView({ mode: "ipr-view", doc, returnTo });
         return;

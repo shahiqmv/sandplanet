@@ -217,6 +217,48 @@ def notify_document(doc, actor=None):
         log.exception("notify_document failed for %s", getattr(doc, "ref", "?"))
 
 
+REMIND_EVERY_MINUTES = 60
+
+
+def remind_approvers(doc, actor):
+    """Put a document back in front of whoever it is waiting on (owner
+    2026-12-10: the QS team chased tender approvals by screenshot).
+
+    The first alert went out when the document reached this step; it may
+    have been read and forgotten, and an alert already read is not sent
+    again by `notify_document`. This sends a fresh one, marked a reminder
+    and saying who asked — at most once an hour for a document at one step,
+    so it stays a nudge. Returns (people reminded, error)."""
+    from datetime import timedelta
+
+    from django.utils import timezone
+    targets = [(u, hint) for u, hint in targets_for(doc)
+               if not actor or u.id != actor.id]
+    if not targets:
+        return 0, "Nobody else is waiting to act on this."
+    since = timezone.now() - timedelta(minutes=REMIND_EVERY_MINUTES)
+    last = (Notification.objects.filter(
+        doc_ref=doc.ref, doc_status=doc.status, category="reminder",
+        created_at__gte=since).order_by("-created_at").first())
+    if last is not None:
+        again = timezone.localtime(
+            last.created_at + timedelta(minutes=REMIND_EVERY_MINUTES))
+        return 0, (f"A reminder went out at "
+                   f"{timezone.localtime(last.created_at):%H:%M} — another "
+                   f"can be sent after {again:%H:%M}.")
+    who = (actor.full_name or actor.username) if actor else ""
+    for user, hint in targets:
+        n = Notification.objects.create(
+            recipient=user, category="reminder",
+            title=f"Reminder: {doc.ref} is waiting for you {hint}"[:140],
+            body=" · ".join(x for x in (_body(doc),
+                                        f"asked by {who}" if who else "")
+                            if x)[:300],
+            doc_ref=doc.ref, doc_type=doc.doc_type, doc_status=doc.status)
+        _push(n, user)
+    return len(targets), None
+
+
 def notify_tracking(tracking, result):
     """Milestone-only pushes for a shipment tracking update (D43): departed /
     arrived to the originator + Purchasing (+ dest PM on arrival); ETA slip to

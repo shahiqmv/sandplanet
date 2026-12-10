@@ -1,0 +1,163 @@
+{% load brand %}<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  /* A phone screen, not a sheet of paper: 360 points wide, cut to the height
+     of its content when it is turned into an image (core/tender_card.py).
+     Type is at the sizes a phone app uses so it reads in WhatsApp without
+     zooming. */
+  @page { size: {{ width_pt }}pt 2200pt; margin: 0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 16pt 16pt 0; font-family: Helvetica, Arial, sans-serif;
+         font-size: 12.5pt; color: #16222c; background: #ffffff; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 0; vertical-align: top; }
+  .head td { vertical-align: middle; }
+  .head img { max-height: 26pt; max-width: 120pt; }
+  .head .what { text-align: right; font-size: 10pt; font-weight: 700;
+                letter-spacing: 0.6pt; color: #5a6b78; }
+  .rule-a { height: 3pt; background: {% brand "accent" %}; margin-top: 8pt; }
+  .rule-b { height: 1pt; background: {% brand "primary" %}; margin-top: 1.5pt; }
+
+  .pill { margin-top: 12pt; padding: 7pt 10pt; border-radius: 6pt;
+          font-size: 13pt; font-weight: 700; }
+  .pill.wait { background: #FFF1CF; color: #6b4a00; }
+  .pill.ok { background: #DFF3E5; color: #14622b; }
+  .pill.info { background: #E6EEF5; color: #1d4263; }
+  .pill small { font-weight: 400; font-size: 11pt; }
+
+  .ref { margin-top: 12pt; font-size: 11.5pt; color: #5a6b78;
+         font-weight: 700; letter-spacing: 0.3pt; }
+  .title { font-size: 15.5pt; font-weight: 700; line-height: 1.25;
+           margin-top: 2pt; color: {% brand "heading" %}; }
+  .sub { font-size: 11.5pt; color: #5a6b78; margin-top: 3pt; }
+  .late { color: #a3271b; font-weight: 700; }
+
+  .lbl { font-size: 9.5pt; font-weight: 700; letter-spacing: 0.7pt;
+         color: #6a7681; }
+  .offer { margin-top: 13pt; }
+  .offer .big { font-size: 25pt; font-weight: 700; line-height: 1.15; }
+  .offer .side { font-size: 11pt; color: #5a6b78; margin-top: 1pt; }
+  .two { margin-top: 9pt; }
+  .two td { width: 50%; }
+  .cell { padding: 8pt 10pt; border-radius: 6pt; background: #F1F4F7; }
+  .cell.l { margin-right: 4pt; }
+  .cell.r { margin-left: 4pt; }
+  .cell.good { background: #E3F4E8; }
+  .cell.bad { background: #FBE6E3; }
+  .cell .num { font-size: 16.5pt; font-weight: 700; margin-top: 2pt; }
+  .cell.good .num, .cell.good .lbl, .cell.good .side { color: #14622b; }
+  .cell.bad .num, .cell.bad .lbl, .cell.bad .side { color: #a3271b; }
+  .cell .side { font-size: 10pt; color: #5a6b78; margin-top: 1pt; }
+
+  h3 { font-size: 9.5pt; font-weight: 700; letter-spacing: 0.7pt;
+       color: #6a7681; margin: 15pt 0 4pt; }
+  .revs td { padding: 6pt 0; border-top: 0.7pt solid #D5DDE3;
+             font-size: 12pt; }
+  .revs .r { width: 30pt; font-weight: 700; }
+  .revs .v { text-align: right; white-space: nowrap; }
+  .revs .m { width: 52pt; text-align: right; white-space: nowrap; }
+  .revs .by { font-size: 10pt; color: #5a6b78; margin-top: 1pt; }
+  .revs .now td { font-weight: 700; }
+  .revs .now .by { font-weight: 400; }
+
+  .steps td { padding: 5pt 0; font-size: 12pt; vertical-align: middle; }
+  .steps .d { width: 18pt; }
+  .dot { width: 10pt; height: 10pt; border-radius: 5pt;
+         border: 1.4pt solid #A9B6C0; }
+  .dot.done { background: #1a7f37; border-color: #1a7f37; }
+  .dot.wait { background: #E3A008; border-color: #E3A008; }
+  .steps .w { text-align: right; color: #5a6b78; font-size: 11pt; }
+  .steps .waitrow td { font-weight: 700; }
+  .steps .waitrow .w { color: #6b4a00; }
+
+  .open { margin-top: 12pt; padding: 8pt 10pt; border-radius: 6pt;
+          background: #FFF1CF; color: #6b4a00; font-size: 11.5pt; }
+  .small { font-size: 10.5pt; color: #3f4f5b; line-height: 1.35; }
+  .small div { margin-top: 2pt; }
+
+  .foot { margin: 15pt -16pt 0; padding: 9pt 16pt 0;
+          border-top: 0.7pt solid #D5DDE3; }
+  .internal { font-size: 10.5pt; font-weight: 700; color: #a3271b; }
+  .made { font-size: 9.5pt; color: #6a7681; margin-top: 3pt; }
+</style>
+</head>
+<body>
+<table class="head"><tr>
+  <td><img src="{{ logo_src }}" alt=""></td>
+  <td class="what">TENDER · APPROVAL SUMMARY</td>
+</tr></table>
+<div class="rule-a"></div><div class="rule-b"></div>
+
+<div class="pill {% if waiting %}wait{% elif status == 'CLEARED' or status == 'AWARDED' %}ok{% else %}info{% endif %}">
+  {{ status_label }}{% if carried_by %} <small>· carried by {{ carried_by }}</small>{% endif %}
+</div>
+
+<div class="ref">{{ ref }}{% if rev %} · {{ rev }}{% endif %}</div>
+<div class="title">{{ title }}</div>
+<div class="sub">{{ client }}{% if site %} · {{ site }}{% endif %}</div>
+{% if due_date %}<div class="sub">Due {{ due_date|date:"d M Y" }}{% if due_note %} · <span class="{% if overdue %}late{% endif %}">{{ due_note }}</span>{% endif %}</div>{% endif %}
+
+<div class="offer">
+  <div class="lbl">OFFER VALUE</div>
+  <div class="big">{% if has_value %}{{ currency }} {{ offer_value }}{% else %}Not yet priced{% endif %}</div>
+  {% if dual %}<div class="side">USD {{ offer_value_usd }} at {{ offer_rate }} · the markup is on the dollar price</div>{% endif %}
+  {% if discount or gst %}<div class="side">{% if discount %}after a discount of {{ currency }} {{ discount }}{% endif %}{% if discount and gst %} · {% endif %}{% if gst %}client pays {{ currency }} {{ grand_total }} with GST {{ gst_percent|floatformat:"-2" }}%{% endif %}</div>{% endif %}
+</div>
+
+<table class="two"><tr>
+  <td><div class="cell l">
+    <div class="lbl">ESTIMATED COST</div>
+    <div class="num">{% if has_cost %}{{ cost_currency }} {{ cost }}{% else %}—{% endif %}</div>
+    <div class="side">{% if part_costed %}{{ costed_lines }} of {{ priced_lines }} lines costed{% else %}{{ priced_lines }} line{{ priced_lines|pluralize }} costed{% endif %}</div>
+  </div></td>
+  <td><div class="cell r {% if thin %}bad{% elif markup_percent %}good{% endif %}">
+    <div class="lbl">MARKUP ON COST</div>
+    <div class="num">{{ markup_percent|default:"—" }}</div>
+    <div class="side">{% if markup_percent %}{{ cost_currency }} {{ markup }} · {{ margin_percent }} margin{% else %}no cost behind the price{% endif %}</div>
+  </div></td>
+</tr></table>
+
+<h3>REVISIONS</h3>
+<table class="revs">
+  {% for r in revisions %}
+  <tr class="{% if r.current %}now{% endif %}">
+    <td class="r">{{ r.label }}</td>
+    <td>{{ r.state }}<div class="by">{{ r.by }}{% if r.by %} · {% endif %}{{ r.on|date:"d M Y" }}</div></td>
+    <td class="v">{% if r.has_value %}{{ r.value }}{% else %}—{% endif %}{% if r.change %}<div class="by">{{ r.change }}</div>{% endif %}</td>
+    <td class="m">{{ r.markup|default:"—" }}</td>
+  </tr>
+  {% endfor %}
+</table>
+
+<h3>APPROVAL</h3>
+<table class="steps">
+  {% for s in steps %}
+  <tr class="{% if s.waiting %}waitrow{% endif %}">
+    <td class="d"><div class="dot {% if s.done %}done{% elif s.waiting %}wait{% endif %}"></div></td>
+    <td>{{ s.label }}</td>
+    <td class="w">{% if s.done %}{{ s.who }}{% if s.who and s.on %} · {% endif %}{% if s.on %}{{ s.on|date:"d M" }}{% endif %}{% elif s.waiting %}Waiting now{% else %}Pending{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+
+{% if open_points %}
+<div class="open"><strong>Still open:</strong> {{ open_points|join:" · " }}</div>
+{% endif %}
+
+{% if terms %}
+<h3>PAYMENT TERMS</h3>
+<div class="small">{% for x in terms %}<div>{{ x }}</div>{% endfor %}{% if terms_more %}<div>… and {{ terms_more }} more line{{ terms_more|pluralize }} on the offer</div>{% endif %}</div>
+{% endif %}
+{% if basis %}
+<h3>BASIS OF THE ESTIMATE</h3>
+<div class="small">{% for x in basis %}<div>{{ x }}</div>{% endfor %}{% if basis_more %}<div>… and {{ basis_more }} more in Planet</div>{% endif %}</div>
+{% endif %}
+
+<div class="foot">
+  <div class="internal">Internal — cost and margin. Not for the client.</div>
+  <div class="made">{{ end_mark }} · {{ made_at|date:"d M Y, H:i" }}{% if made_by %} · by {{ made_by }}{% endif %}</div>
+</div>
+</body>
+</html>

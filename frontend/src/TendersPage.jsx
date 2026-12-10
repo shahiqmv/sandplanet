@@ -5,6 +5,7 @@ import { PriceLookupButton } from "./PriceLookup.jsx";
 import BoqPanel from "./BoqPanel.jsx";
 import BillCheckPanel from "./BillCheckPanel.jsx";
 import VePanel from "./VePanel.jsx";
+import TenderApprovalCard from "./TenderApprovalCard.jsx";
 import { Btn, Chip, buttonStyle, card, ghostButton, inputStyle, td, th }
   from "./ui.jsx";
 
@@ -89,8 +90,13 @@ export default function TendersPage({ me, sites, initialOpenId, onOpened }) {
   // tender id being viewed — one asked for from the Commercial home opens
   // straight away, and is then forgotten so the menu does not reopen it
   const [open, setOpen] = useState(initialOpenId || null);
-  useEffect(() => { if (initialOpenId) onOpened?.(); },
-            []); // eslint-disable-line react-hooks/exhaustive-deps
+  // also when the page is already up: an alert for another tender, clicked
+  // while one is being read, opens that one
+  useEffect(() => {
+    if (!initialOpenId) return;
+    setOpen(initialOpenId);
+    onOpened?.();
+  }, [initialOpenId]); // eslint-disable-line react-hooks/exhaustive-deps
   const [adding, setAdding] = useState(false);
   const [onlyOpen, setOnlyOpen] = useState(false);
   const [error, setError] = useState(null);
@@ -773,6 +779,7 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
                  setNote, refText, setRef, me }) {
   const [people, setPeople] = useState([]);
   const [xlsErr, setXlsErr] = useState(null);
+  const [card, setCard] = useState(false);
   useEffect(() => {
     if (!can) return;
     // Its own endpoint: the user list is admin-only, and a QS assigning a
@@ -783,6 +790,21 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
   return (
     <>
       <Snapshot t={t} can={can} act={act} busy={busy} />
+
+      {/* In place of a screenshot of this tab sent round on WhatsApp (owner
+          2026-12-10): the same picture as one image made for a phone. */}
+      {OPEN.includes(t.status) && current && (
+        <div style={{ margin: "8px 0 2px", display: "flex", gap: 10,
+                      alignItems: "center", flexWrap: "wrap" }}>
+          <button type="button" style={ghostButton}
+                  onClick={() => setCard(true)}>
+            📤 Approval summary (image to share)</button>
+          <span style={{ fontSize: 12, color: "var(--muted)" }}>
+            The price, cost, markup, revisions and whose step it is — one
+            image for the approvers, sized for a phone.</span>
+        </div>)}
+      {card && <TenderApprovalCard t={t} me={me}
+                                   onClose={() => setCard(false)} />}
 
       <h4 style={{ margin: "12px 0 4px", fontSize: 13.5,
                    color: "var(--sp-navy)" }}>Revisions</h4>

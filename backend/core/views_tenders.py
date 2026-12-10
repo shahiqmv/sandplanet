@@ -513,6 +513,60 @@ def tender_boq_draft(request, pk):
 
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
+def tender_approval_card(request, pk):
+    """The approval summary as an image, to send to the approvers in place
+    of a screenshot (core/tender_card.py). It is the tender's internal
+    snapshot, cost and margin included, so it is for whoever already reads
+    that in Planet — and nobody else."""
+    from django.http import HttpResponse
+
+    from . import tender_card
+    if not svc.can_view(request.user):
+        return Response({"detail": "Not permitted."}, status=403)
+    t, err = _get(request, pk)
+    if err:
+        return err
+    if t.document.status not in svc.OPEN_STATUSES:
+        # Once it is awarded the bill has left for the project, and the
+        # cost side this would print is no longer here to read.
+        return Response({"detail": "The approval summary is for an offer "
+                                   "that is still open."}, status=400)
+    try:
+        data = tender_card.png(t, request.user)
+    except Exception:                            # the engine, or a bad page
+        import logging
+        logging.getLogger("tenders").exception(
+            "Could not draw the approval summary of %s", t.document.ref)
+        return Response({"detail": "The summary could not be drawn just "
+                                   "now. Try again."}, status=503)
+    doc = t.document
+    rev = doc.current_revision.rev_label if doc.current_revision_id else ""
+    audit("tender", t.id, "TENDER_APPROVAL_CARD", actor=request.user,
+          detail={"ref": doc.ref, "rev": rev})
+    resp = HttpResponse(data, content_type="image/png")
+    name = f"{doc.ref}{'-' + rev if rev else ''}-approval-summary.png"
+    resp["Content-Disposition"] = f'inline; filename="{name}"'
+    resp["Cache-Control"] = "no-store"
+    return resp
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def tender_remind_approver(request, pk):
+    """Put the offer back in front of whoever it is waiting on."""
+    if not svc.can_view(request.user):
+        return Response({"detail": "Not permitted."}, status=403)
+    t, err = _get(request, pk)
+    if err:
+        return err
+    n, msg = svc.remind_approver(t, request.user)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    return Response({"reminded": n})
+
+
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
 def tender_submission_pdf(request, pk):
     """The pack that goes to the client: covering letter, priced summary, and
     the bill where we submit on our own form.

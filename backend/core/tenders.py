@@ -425,6 +425,15 @@ def send_for_approval(t, data, actor):
     rev.save(update_fields=["payload"])
     t.value_submitted = value
     t.save(update_fields=["value_submitted"])
+    # What the price stood on when it went up, kept with the revision so the
+    # history can say how the markup moved from one revision to the next
+    # (owner 2026-12-10). Internal, like the snapshot it is read from.
+    snap = snapshot(t)
+    rev.payload = {**rev.payload,
+                   "cost": str(snap["estimated_cost"] or ""),
+                   "markup_percent": str(snap["markup_percent"] or ""),
+                   "margin_percent": str(snap["margin_percent"] or "")}
+    rev.save(update_fields=["payload"])
     doc.status = "PD_REVIEW"
     doc.save(update_fields=["status"])
     _tell(doc, actor)
@@ -513,6 +522,23 @@ def approve(t, actor):
                   "value": str(t.value_submitted or ""),
                   "currency": t.currency})
     return None
+
+
+def remind_approver(t, actor):
+    """Nudge whoever the offer is waiting on. Returns (people, error)."""
+    from .notify import remind_approvers
+    doc = t.document
+    if doc.status not in APPROVAL_CHAIN:
+        return 0, "This tender is not waiting on an approver."
+    if not can_manage(actor):
+        return 0, "The QS team sends reminders."
+    n, msg = remind_approvers(doc, actor)
+    if msg:
+        return 0, msg
+    audit("tender", t.id, "TENDER_APPROVER_REMINDED", actor=actor,
+          detail={"ref": doc.ref, "rev": _rev_label(doc),
+                  "step": doc.status, "people": n})
+    return n, None
 
 
 def return_for_rework(t, data, actor):

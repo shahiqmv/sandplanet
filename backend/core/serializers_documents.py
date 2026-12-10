@@ -164,6 +164,9 @@ class DocumentSerializer(serializers.ModelSerializer):
     payable = serializers.SerializerMethodField()
     # what a local purchase is bought / ordered in (owner 2026-10-25)
     currency = serializers.SerializerMethodField()
+    # A tender's document opens on the tender's own page, not as a form
+    # (owner 2026-12-10): this is how the app finds it from the reference.
+    tender_id = serializers.SerializerMethodField()
 
     class Meta:
         model = Document
@@ -174,7 +177,14 @@ class DocumentSerializer(serializers.ModelSerializer):
                   "previous_ir_ref", "resubmitted_as", "supplier_name",
                   "payment_request", "subcontract_agreement", "payable",
                   "attachments", "approvals", "created_by_name", "created_at",
-                  "currency"]
+                  "currency", "tender_id"]
+
+    def get_tender_id(self, obj):
+        if obj.doc_type != "TDR":
+            return None
+        from .models import Tender
+        return (Tender.objects.filter(document=obj)
+                .values_list("id", flat=True).first())
 
     def get_currency(self, obj):
         if obj.doc_type == "PR" and obj.current_revision_id:
