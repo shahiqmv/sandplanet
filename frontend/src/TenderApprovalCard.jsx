@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { api } from "./api.js";
 import { API_BASE } from "./brand.js";
+import { docLink } from "./ShareMenu.jsx";
 import { Btn, ghostButton } from "./ui.jsx";
 
 /* The approval summary of a tender, as an image (owner 2026-12-10).
@@ -11,24 +11,18 @@ import { Btn, ghostButton } from "./ui.jsx";
  * and whose step it is — as one portrait image sized for a phone, with the
  * ways to send it: the phone's share sheet, a copy for WhatsApp Web, or the
  * file. It is the tender's internal snapshot; the image says so on its face.
- * Drawn by core/tender_card.py.
+ * Drawn by core/tender_card.py; opened from the tender's Share menu.
  */
-const WAITING = { PD_REVIEW: "the Director", SIGNATORY_REVIEW: "the signatory" };
-const MANAGE = ["QS", "DIRECTOR", "ADMIN"];
-
-export default function TenderApprovalCard({ t, me, onClose }) {
+export default function TenderApprovalCard({ t, onClose }) {
   const [blob, setBlob] = useState(null);
   const [url, setUrl] = useState(null);
   const [error, setError] = useState(null);
   const [said, setSaid] = useState(null);
-  const [busy, setBusy] = useState(false);
   const rev = t.rev_label || "";
   const name = `${t.ref}${rev ? `-${rev}` : ""}-approval-summary.png`;
-  // The same address a desktop notification opens, so the approver lands on
-  // the tender itself once signed in.
-  const link = `${window.location.origin}${window.location.pathname}`
-    + `#/open/${encodeURIComponent(t.ref)}`;
-  const caption = `${t.ref}${rev ? ` ${rev}` : ""} — ${t.title}\n${link}`;
+  // sent with the image from a phone: what it is, and the way back to it
+  const caption = `${t.ref}${rev ? ` ${rev}` : ""} — ${t.title}\n`
+    + docLink(t.ref);
 
   useEffect(() => {
     let gone = false, made = null;
@@ -81,30 +75,11 @@ export default function TenderApprovalCard({ t, me, onClose }) {
       setError("This browser would not copy the image — download it instead.");
     }
   }
-  async function copyCaption() {
-    setSaid(null); setError(null);
-    try {
-      await navigator.clipboard.writeText(caption);
-      setSaid("Caption and link copied.");
-    } catch { setError("Could not copy the caption."); }
-  }
   function download() {
     const a = document.createElement("a");
     a.href = url; a.download = name;
     document.body.appendChild(a); a.click(); a.remove();
   }
-  async function remind() {
-    setBusy(true); setSaid(null); setError(null);
-    try {
-      const r = await api(`/tenders/${t.id}/remind-approver`,
-                          { method: "POST" });
-      setSaid(`Reminder sent in Planet to ${r.reminded} `
-        + `${r.reminded === 1 ? "person" : "people"}.`);
-    } catch (e) { setError(e.message); }
-    setBusy(false);
-  }
-
-  const who = WAITING[t.status];
   return (
     <div onClick={onClose}
          style={{ position: "fixed", inset: 0, zIndex: 80, display: "flex",
@@ -151,21 +126,6 @@ export default function TenderApprovalCard({ t, me, onClose }) {
               <Btn variant={canShare ? "secondary" : "primary"}
                    onClick={copyImage}>Copy image</Btn>)}
             <Btn variant="secondary" onClick={download}>Download</Btn>
-            <Btn variant="ghost" onClick={copyCaption}
-                 title="The reference, title and a link that opens the tender in Planet">
-              Copy caption + link</Btn>
-          </div>)}
-
-        {who && MANAGE.includes(me?.role) && (
-          <div style={{ marginTop: 12, paddingTop: 10,
-                        borderTop: "1px solid var(--line)", display: "flex",
-                        gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-            <Btn variant="secondary" disabled={busy} onClick={remind}>
-              Remind {who} in Planet</Btn>
-            <span style={{ fontSize: 12, color: "var(--muted)",
-                           flex: "1 1 180px" }}>
-              Puts a fresh alert on their bell and phone. At most once an
-              hour.</span>
           </div>)}
 
         {said && <p style={{ fontSize: 12.5, color: "#1a7f37",

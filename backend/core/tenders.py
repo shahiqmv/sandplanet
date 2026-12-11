@@ -524,23 +524,6 @@ def approve(t, actor):
     return None
 
 
-def remind_approver(t, actor):
-    """Nudge whoever the offer is waiting on. Returns (people, error)."""
-    from .notify import remind_approvers
-    doc = t.document
-    if doc.status not in APPROVAL_CHAIN:
-        return 0, "This tender is not waiting on an approver."
-    if not can_manage(actor):
-        return 0, "The QS team sends reminders."
-    n, msg = remind_approvers(doc, actor)
-    if msg:
-        return 0, msg
-    audit("tender", t.id, "TENDER_APPROVER_REMINDED", actor=actor,
-          detail={"ref": doc.ref, "rev": _rev_label(doc),
-                  "step": doc.status, "people": n})
-    return n, None
-
-
 def return_for_rework(t, data, actor):
     """Send it back to the QS. Nothing has gone to the client, so there is
     nothing to unwind — only a price to think again about."""
@@ -1228,7 +1211,9 @@ def reopen(t, data, actor):
     if doc.status == "AWARDED":
         return ("An awarded tender has become a project — it is not "
                 "reopened.")
-    if doc.status not in ("WITHDRAWN", "LOST"):
+    # REPLACED: a split made by mistake. The offers split out of it stay as
+    # they are — each is withdrawn on its own if it is not wanted.
+    if doc.status not in ("WITHDRAWN", "LOST", "REPLACED"):
         return "This tender is open."
     reason = str(data.get("comment") or "").strip()
     if not reason:

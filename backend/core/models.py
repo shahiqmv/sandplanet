@@ -696,7 +696,7 @@ class Document(models.Model):
         # queues read straight off the status. ISSUED means the client has
         # it; anything after that is their answer.
         "TDR": {
-            "DRAFT": {"PD_REVIEW", "WITHDRAWN", "CANCELLED"},
+            "DRAFT": {"PD_REVIEW", "WITHDRAWN", "CANCELLED", "REPLACED"},
             "PD_REVIEW": {"SIGNATORY_REVIEW", "DRAFT", "WITHDRAWN"},
             "SIGNATORY_REVIEW": {"CLEARED", "DRAFT", "PD_REVIEW",
                                  "WITHDRAWN"},
@@ -704,10 +704,13 @@ class Document(models.Model):
             "CLEARED": {"ISSUED", "DRAFT", "WITHDRAWN"},
             # Back to DRAFT to price a further revision; what was issued
             # stays issued on the record either way.
-            "ISSUED": {"AWARDED", "LOST", "WITHDRAWN", "DRAFT"},
+            "ISSUED": {"AWARDED", "LOST", "WITHDRAWN", "DRAFT", "REPLACED"},
             "AWARDED": {"CLOSED"},
             "LOST": {"CLOSED"},
             "WITHDRAWN": {"CLOSED"},
+            # Split into separate offers at the client's request: this one
+            # stands as the record of what was first sent (owner 2026-12-11).
+            "REPLACED": {"CLOSED"},
         },
         "PO": {  # generated per awarded credit supplier on PR approval (R2)
             # A purchase order is a commitment, not a payment, so it does not
@@ -4242,6 +4245,15 @@ class Tender(models.Model):
     # unit_cost / markup_percent); this is the QS's note on its basis and
     # assumptions, read by the Director and the signatory (owner 2026-09-17).
     cost_note = models.TextField(blank=True)
+    # An offer split out of another at the client's request — "make this two
+    # quotations, they are two projects with two budgets" (owner 2026-12-11).
+    # The offer it came from is closed as REPLACED and keeps what it issued;
+    # this says where the bill and the terms were taken from, and at which
+    # revision.
+    split_from = models.ForeignKey("self", on_delete=models.PROTECT,
+                                   null=True, blank=True,
+                                   related_name="split_into")
+    split_from_rev = models.CharField(max_length=12, blank=True)
 
     class Meta:
         ordering = ["-id"]

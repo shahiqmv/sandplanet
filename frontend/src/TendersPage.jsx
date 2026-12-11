@@ -6,6 +6,8 @@ import BoqPanel from "./BoqPanel.jsx";
 import BillCheckPanel from "./BillCheckPanel.jsx";
 import VePanel from "./VePanel.jsx";
 import TenderApprovalCard from "./TenderApprovalCard.jsx";
+import TenderSplit from "./TenderSplit.jsx";
+import ShareMenu, { MenuButton } from "./ShareMenu.jsx";
 import { Btn, Chip, buttonStyle, card, ghostButton, inputStyle, td, th }
   from "./ui.jsx";
 
@@ -20,11 +22,14 @@ import { Btn, Chip, buttonStyle, card, ghostButton, inputStyle, td, th }
 const MANAGE = ["QS", "DIRECTOR", "ADMIN"];
 const TONE = { DRAFT: "info", PD_REVIEW: "warn", SIGNATORY_REVIEW: "warn",
                CLEARED: "ok", ISSUED: "warn", AWARDED: "ok",
-               LOST: "alert", WITHDRAWN: "info", CANCELLED: "info" };
+               LOST: "alert", WITHDRAWN: "info", CANCELLED: "info",
+               REPLACED: "info" };
 const LABEL = { DRAFT: "Pricing", PD_REVIEW: "With the Director",
                 SIGNATORY_REVIEW: "With the signatory",
                 CLEARED: "Cleared to submit", ISSUED: "Submitted",
-                AWARDED: "Awarded", LOST: "Lost", WITHDRAWN: "Withdrawn" };
+                AWARDED: "Awarded", LOST: "Lost", WITHDRAWN: "Withdrawn",
+                // split into separate offers at the client's request
+                REPLACED: "Replaced" };
 // Everything before the client has answered.
 const OPEN = ["DRAFT", "PD_REVIEW", "SIGNATORY_REVIEW", "CLEARED", "ISSUED"];
 const money = (v, ccy) => (v == null ? "—"
@@ -150,7 +155,8 @@ export default function TendersPage({ me, sites, initialOpenId, onOpened }) {
   // A tender holds a full bill of quantities. It gets the page, not a modal
   // floated over the register (owner 2026-09-09).
   if (open) {
-    return <TenderDetail id={open} me={me} sites={sites}
+    return <TenderDetail key={open} id={open} me={me} sites={sites}
+                         onOpen={setOpen}
                          onClose={() => { setOpen(null); load(); }} />;
   }
 
@@ -544,9 +550,13 @@ function EditDetails({ t, sites, onSaved, onClose }) {
   );
 }
 
-function TenderDetail({ id, me, sites, onClose }) {
+function TenderDetail({ id, me, sites, onClose, onOpen }) {
   const [t, setT] = useState(null);
   const [editing, setEditing] = useState(false);
+  const [sharing, setSharing] = useState(false);     // the summary image
+  const [splitting, setSplitting] = useState(false);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [reopening, setReopening] = useState(false);
   const [tab, setTab] = useState("offer");
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -598,15 +608,64 @@ function TenderDetail({ id, me, sites, onClose }) {
           {t.assigned_to && (
             <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
               with {t.assigned_to}</span>)}
-          {DETAIL_ROLES.includes(me.role) && live && !editing && (
-            <button style={{ ...ghostButton, marginLeft: "auto",
-                             padding: "3px 12px", fontSize: 12.5 }}
-                    title="Title, client, contact, scope, dates — and the site it is under"
-                    onClick={() => setEditing(true)}>
-              ✎ Edit details</button>)}
+          <span style={{ marginLeft: "auto", display: "flex", gap: 8,
+                         alignItems: "center", flexWrap: "wrap" }}>
+            {/* What is done to the whole tender, in one menu; the ways
+                of sending it, in the other (owner 2026-12-11). The steps of
+                the offer's own flow stay on the Offer tab. */}
+            <MenuButton label="Actions" items={[
+              ...(DETAIL_ROLES.includes(me.role) && live && !editing ? [{
+                label: "Edit details",
+                hint: "Title, client, contact, scope, dates and site",
+                onClick: () => setEditing(true) }] : []),
+              ...(can && ["DRAFT", "ISSUED"].includes(t.status) ? [{
+                label: "Split into separate offers",
+                hint: "For a client who wants separate quotations",
+                onClick: () => setSplitting(true) }] : []),
+              ...(can && live ? [{
+                label: "Withdraw this tender…", danger: true,
+                hint: "Closes it — when we are not going to offer",
+                onClick: () => setWithdrawing(true) }] : []),
+              ...(!live && ["WITHDRAWN", "LOST", "REPLACED"]
+                .includes(t.status) && DETAIL_ROLES.includes(me.role) ? [{
+                label: "Reopen this tender…",
+                hint: "Take back an outcome recorded by mistake",
+                onClick: () => setReopening(true) }] : []),
+            ]} />
+            <ShareMenu
+              docRef={t.ref}
+              pdfHref={current
+                ? `/api/v1/tenders/${t.id}/submission.pdf` : null}
+              pdfLabel={`${t.pack_cleared ? "Submission pack"
+                : "Draft pack"} (PDF)`}
+              extra={live && current ? [{
+                label: "Approval summary (image)",
+                hint: "Price, cost, markup and approvals — for the "
+                  + "approvers, sized for a phone",
+                onClick: () => setSharing(true) }] : []} />
+          </span>
         </div>
         <p style={{ margin: "8px 0 2px", fontWeight: 600, fontSize: 16,
                     lineHeight: 1.3 }}>{t.title}</p>
+        {t.split_from && (
+          <p style={{ margin: "0 0 2px", fontSize: 12.5,
+                      color: "var(--muted)" }}>
+            Split from{" "}
+            <a href="#" onClick={(e) => { e.preventDefault();
+                                          onOpen?.(t.split_from.id); }}>
+              {t.split_from.ref}</a>
+            {t.split_from.rev ? ` ${t.split_from.rev}` : ""} —{" "}
+            {t.split_from.title}</p>)}
+        {(t.split_into || []).length > 0 && (
+          <p style={{ margin: "0 0 2px", fontSize: 12.5,
+                      color: "var(--muted)" }}>
+            {t.status === "REPLACED" ? "Replaced by" : "Split into"}{" "}
+            {t.split_into.map((x, i) => (
+              <span key={x.id}>{i > 0 && ", "}
+                <a href="#" title={x.title}
+                   onClick={(e) => { e.preventDefault(); onOpen?.(x.id); }}>
+                  {x.ref}</a>
+                {" "}({LABEL[x.status] || x.status})</span>))}</p>)}
         <p style={{ margin: 0, color: "var(--muted)", fontSize: 13 }}>
           {t.client_name} · {t.site_code} · opened {day(t.opened_on)} ·
           enquiry {day(t.enquiry_date)} ·
@@ -616,6 +675,19 @@ function TenderDetail({ id, me, sites, onClose }) {
         {editing && (
           <EditDetails t={t} sites={sites} onSaved={setT}
                        onClose={() => setEditing(false)} />)}
+        {withdrawing && live && (
+          <Withdraw busy={busy} act={act}
+                    onClose={() => setWithdrawing(false)} />)}
+        {reopening && !live && (
+          <Reopen t={t} busy={busy} act={act}
+                  onClose={() => setReopening(false)} />)}
+        {sharing && <TenderApprovalCard t={t}
+                                        onClose={() => setSharing(false)} />}
+        {splitting && (
+          <TenderSplit t={t} onClose={() => setSplitting(false)}
+                       onDone={load}
+                       onOpenTender={(tid) => { setSplitting(false);
+                                                onOpen?.(tid); }} />)}
 
         <div style={{ display: "flex", gap: 6, marginTop: 12,
                       flexWrap: "wrap" }}>
@@ -710,15 +782,13 @@ function TenderDetail({ id, me, sites, onClose }) {
 // tender still being priced was withdrawn by a slip of the hand (owner
 // 2026-12-02). The button now opens this: what withdrawing does, and a
 // reason that has to be typed before it goes through.
-function Withdraw({ busy, act }) {
-  const [open, setOpen] = useState(false);
+// Opened from the header's Actions menu, with the tender's other
+// whole-document actions (owner 2026-12-11).
+function Withdraw({ busy, act, onClose }) {
   const [why, setWhy] = useState("");
-  if (!open) {
-    return <Btn variant="secondary" disabled={busy}
-                onClick={() => setOpen(true)}>Withdraw…</Btn>;
-  }
   return (
     <div style={{ padding: "10px 12px", borderRadius: 8, maxWidth: 560,
+                  marginTop: 10,
                   background: "#fff8e6", border: "1px solid #f0d58a" }}>
       <div style={{ fontWeight: 700, color: "#8a6d00", fontSize: 13.5 }}>
         Withdraw this tender?</div>
@@ -735,10 +805,11 @@ function Withdraw({ busy, act }) {
         <button style={{ ...buttonStyle, background: "#a3271b",
                          opacity: why.trim() ? 1 : 0.5 }}
                 disabled={busy || !why.trim()}
-                onClick={() => act("withdrawn", { lost_reason: why.trim() })}>
+                onClick={async () => {
+                  if (await act("withdrawn", { lost_reason: why.trim() }))
+                    onClose(); }}>
           Withdraw the tender</button>
-        <button style={ghostButton} disabled={busy}
-                onClick={() => { setOpen(false); setWhy(""); }}>
+        <button style={ghostButton} disabled={busy} onClick={onClose}>
           Keep it open</button>
       </div>
     </div>
@@ -747,30 +818,26 @@ function Withdraw({ busy, act }) {
 
 // A tender marked withdrawn or lost by mistake. The Director or Admin takes
 // it back: it returns to where it stood and the outcome is cleared.
-function Reopen({ t, busy, act }) {
-  const [open, setOpen] = useState(false);
+function Reopen({ t, busy, act, onClose }) {
   const [why, setWhy] = useState("");
-  if (!open) {
-    return (
-      <button style={{ ...ghostButton, fontSize: 12.5 }} disabled={busy}
-              title="Take back an outcome recorded by mistake"
-              onClick={() => setOpen(true)}>
-        ↺ Reopen this tender…</button>);
-  }
   return (
-    <div style={{ display: "flex", gap: 8, flexWrap: "wrap",
+    <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10,
                   alignItems: "center", fontSize: 13 }}>
       <span>It goes back to where it stood and the{" "}
-        {t.status === "LOST" ? "loss" : "withdrawal"} is cleared.</span>
+        {t.status === "LOST" ? "loss" : t.status === "REPLACED"
+          ? "split" : "withdrawal"} is cleared.
+        {t.status === "REPLACED" && " The offers split out of it stay as "
+          + "they are — withdraw any that are not wanted."}</span>
       <input autoFocus value={why} onChange={(e) => setWhy(e.target.value)}
              placeholder="Why is it being reopened?"
              aria-label="Why the tender is being reopened"
              style={{ ...inputStyle, flex: "1 1 240px" }} />
       <button style={buttonStyle} disabled={busy || !why.trim()}
-              onClick={() => act("reopen", { comment: why.trim() })}>
-        Reopen</button>
-      <button style={ghostButton} disabled={busy}
-              onClick={() => { setOpen(false); setWhy(""); }}>Cancel</button>
+              onClick={async () => {
+                if (await act("reopen", { comment: why.trim() })) onClose();
+              }}>Reopen</button>
+      <button style={ghostButton} disabled={busy} onClick={onClose}>
+        Cancel</button>
     </div>
   );
 }
@@ -779,7 +846,6 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
                  setNote, refText, setRef, me }) {
   const [people, setPeople] = useState([]);
   const [xlsErr, setXlsErr] = useState(null);
-  const [card, setCard] = useState(false);
   useEffect(() => {
     if (!can) return;
     // Its own endpoint: the user list is admin-only, and a QS assigning a
@@ -790,21 +856,6 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
   return (
     <>
       <Snapshot t={t} can={can} act={act} busy={busy} />
-
-      {/* In place of a screenshot of this tab sent round on WhatsApp (owner
-          2026-12-10): the same picture as one image made for a phone. */}
-      {OPEN.includes(t.status) && current && (
-        <div style={{ margin: "8px 0 2px", display: "flex", gap: 10,
-                      alignItems: "center", flexWrap: "wrap" }}>
-          <button type="button" style={ghostButton}
-                  onClick={() => setCard(true)}>
-            📤 Approval summary (image to share)</button>
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>
-            The price, cost, markup, revisions and whose step it is — one
-            image for the approvers, sized for a phone.</span>
-        </div>)}
-      {card && <TenderApprovalCard t={t} me={me}
-                                   onClose={() => setCard(false)} />}
 
       <h4 style={{ margin: "12px 0 4px", fontSize: 13.5,
                    color: "var(--sp-navy)" }}>Revisions</h4>
@@ -905,7 +956,6 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
           {can && t.status === "ISSUED" && (
             <Outcome t={t} busy={busy} act={act} refText={refText}
                      setRef={setRef} note={note} setNote={setNote} />)}
-          {can && <Withdraw busy={busy} act={act} />}
         </div>)}
 
       {!live && (
@@ -919,12 +969,13 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
               ? `Lost ${day(t.outcome_date)}${t.lost_to
                   ? ` to ${t.lost_to}` : ""}${t.lost_reason
                   ? ` — ${t.lost_reason}` : ""}.`
-              : `Withdrawn ${day(t.outcome_date)}${t.lost_reason
-                  ? ` — ${t.lost_reason}` : ""}.`}
+              : t.status === "REPLACED"
+                ? `Replaced ${day(t.outcome_date)}${t.lost_reason
+                    ? ` — ${t.lost_reason}` : ""} What it issued stays `
+                  + "here as the record of what the client was first sent."
+                : `Withdrawn ${day(t.outcome_date)}${t.lost_reason
+                    ? ` — ${t.lost_reason}` : ""}.`}
         </p>)}
-      {!live && ["WITHDRAWN", "LOST"].includes(t.status)
-        && DETAIL_ROLES.includes(me?.role) && (
-        <Reopen t={t} busy={busy} act={act} />)}
     </>
   );
 }

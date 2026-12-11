@@ -14,6 +14,7 @@ from rest_framework.permissions import IsAuthenticated
 from django.utils import timezone
 from rest_framework.response import Response
 
+from . import tender_split
 from . import tenders as svc
 from .audit import audit
 
@@ -131,6 +132,8 @@ def _row(t, full=False):
             # the pack is a marked draft until a signatory clears it
             "pack_cleared": svc.cleared_for_issue(t),
             "cost_note": t.cost_note,
+            # split out of another offer, or split into others
+            **tender_split.links(t),
             "snapshot": svc.snapshot(t),
             "revisions": [_rev(r) for r in
                           doc.revisions.select_related("created_by",
@@ -527,6 +530,26 @@ def tender_boq_draft(request, pk):
     return Response(boq_extract.import_payload(imp) if imp else None)
 
 
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def tender_split_view(request, pk):
+    """GET: the bills and whether the offer can be split. POST: split it
+    into separate offers (core/tender_split.py) — the new tenders come back
+    so the screen can go to them."""
+    if not svc.can_view(request.user):
+        return Response({"detail": "Not permitted."}, status=403)
+    t, err = _get(request, pk)
+    if err:
+        return err
+    if request.method == "GET":
+        return Response(tender_split.plan(t))
+    made, msg = tender_split.split(t, request.data, request.user)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    return Response({"made": [{"id": x.id, "ref": x.document.ref,
+                               "title": x.title} for x in made]}, status=201)
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def tender_approval_card(request, pk):
@@ -564,21 +587,6 @@ def tender_approval_card(request, pk):
     resp["Content-Disposition"] = f'inline; filename="{name}"'
     resp["Cache-Control"] = "no-store"
     return resp
-
-
-@api_view(["POST"])
-@permission_classes([IsAuthenticated])
-def tender_remind_approver(request, pk):
-    """Put the offer back in front of whoever it is waiting on."""
-    if not svc.can_view(request.user):
-        return Response({"detail": "Not permitted."}, status=403)
-    t, err = _get(request, pk)
-    if err:
-        return err
-    n, msg = svc.remind_approver(t, request.user)
-    if msg:
-        return Response({"detail": msg}, status=400)
-    return Response({"reminded": n})
 
 
 @api_view(["GET"])

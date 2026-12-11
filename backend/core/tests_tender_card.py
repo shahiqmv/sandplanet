@@ -3,14 +3,14 @@
 The QS team got an offer looked at by sending a screenshot of the Offer tab
 on WhatsApp. The summary is that picture made on purpose — price, cost,
 markup, revisions, whose step it is, what is still open — as one image sized
-for a phone, and a reminder that goes to the approver inside Planet.
+for a phone.
 """
 from decimal import Decimal
 
 from django.test import TestCase
 
 from . import tender_card
-from .models import AuditLog, Notification, User
+from .models import AuditLog, User
 from .tests import make_user
 from .tests_tender_signoff import OfferMixin
 
@@ -98,59 +98,3 @@ class ApprovalCardTests(OfferMixin, TestCase):
         self.assertEqual(
             self.client.get(self.url("approval-card.png")).status_code, 400)
 
-
-class RemindApproverTests(OfferMixin, TestCase):
-    def remind(self, user=None):
-        self.client.force_authenticate(user or self.qs)
-        r = self.client.post(f"/api/v1/tenders/{self.t['id']}/remind-approver")
-        self.client.force_authenticate(self.qs)
-        return r
-
-    def reminders(self, user):
-        return Notification.objects.filter(recipient=user,
-                                           category="reminder")
-
-    def test_it_goes_to_whoever_holds_the_step(self):
-        self.act(self.qs, "send-for-approval", {"value": "500"})
-        r = self.remind()
-        self.assertEqual(r.status_code, 200, r.data)
-        self.assertEqual(r.data["reminded"], 1)
-        n = self.reminders(self.director).get()
-        self.assertIn(self.t["ref"], n.title)
-        self.assertIn("review the price", n.title)
-        self.assertIn("So_Qs", n.body)
-        self.assertFalse(self.reminders(self.sig).exists())
-        self.assertTrue(AuditLog.objects.filter(
-            event="TENDER_APPROVER_REMINDED").exists())
-        # the next step: the signatory's
-        self.act(self.director, "approve")
-        self.assertEqual(self.remind().status_code, 200)
-        self.assertTrue(self.reminders(self.sig).exists())
-
-    def test_at_most_once_an_hour_for_a_step(self):
-        self.act(self.qs, "send-for-approval", {"value": "500"})
-        self.assertEqual(self.remind().status_code, 200)
-        r = self.remind()
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("reminder went out", r.data["detail"])
-        self.assertEqual(self.reminders(self.director).count(), 1)
-
-    def test_nothing_to_remind_when_nobody_is_waiting(self):
-        r = self.remind()                         # still being priced
-        self.assertEqual(r.status_code, 400)
-        self.assertIn("not waiting", r.data["detail"])
-
-    def test_the_qs_team_sends_it_not_an_approver_to_themselves(self):
-        self.act(self.qs, "send-for-approval", {"value": "500"})
-        self.act(self.director, "approve")
-        r = self.remind(self.sig)                 # reads, does not manage
-        self.assertEqual(r.status_code, 400)
-        # the Director can nudge the signatory
-        self.assertEqual(self.remind(self.director).status_code, 200)
-
-    def test_the_approval_record_is_not_disturbed_by_a_reminder(self):
-        from . import tenders as svc
-        self.act(self.qs, "send-for-approval", {"value": "500"})
-        self.act(self.director, "approve")
-        self.remind()
-        self.assertEqual(svc.signoff(self.tender())["reviewed_by"], "So_Dir")
