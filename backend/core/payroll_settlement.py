@@ -53,9 +53,23 @@ def unpaid_months(employee, site, upto):
     Paid means a line on a LOCKED run — monthly or an earlier settlement.
     Walks back from the leaving month to the earliest month the worker has any
     evidence in (join date or a mark), so a man owed two months gets two."""
-    locked = {(l.run.year, l.run.month) for l in PayrollLine.objects.filter(
-        employee=employee, run__status="LOCKED",
-        excluded=False).select_related("run")}
+    #
+    # One exception: the month his LAST settlement ended in. That settlement
+    # paid him to its last working day and no further, so a man settled on
+    # the 12th, taken on again and leaving for good on the 28th is still owed
+    # the days between unless the month's own run has locked with him on it.
+    # paid_window starts that month the day after the earlier settlement, so
+    # nothing it paid is counted again (HR 2026-12-12).
+    last = settled_through(employee)
+    locked = set()
+    for l in PayrollLine.objects.filter(
+            employee=employee, run__status="LOCKED",
+            excluded=False).select_related("run"):
+        if (last and l.run.kind == PayrollRun.Kind.SETTLEMENT
+                and l.run.last_working_day == last
+                and last < upto):
+            continue
+        locked.add((l.run.year, l.run.month))
 
     first = employee.join_date
     marks = Attendance.objects.filter(employee=employee)

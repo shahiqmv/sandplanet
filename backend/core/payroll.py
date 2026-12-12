@@ -138,6 +138,57 @@ def month_days(year, month):
     return calendar.monthrange(year, month)[1]
 
 
+_UNSET = object()
+
+
+def settled_floor(employee_ids=None):
+    """{employee_id: date} — the last working day of each man's latest LOCKED
+    settlement. Everything up to that day was paid on the way out."""
+    from .models import PayrollLine, PayrollRun
+
+    rows = PayrollLine.objects.filter(
+        run__kind=PayrollRun.Kind.SETTLEMENT, run__status="LOCKED",
+        run__last_working_day__isnull=False)
+    if employee_ids is not None:
+        rows = rows.filter(employee_id__in=list(employee_ids))
+    out = {}
+    for emp_id, lwd in rows.values_list("employee_id",
+                                        "run__last_working_day"):
+        if emp_id not in out or lwd > out[emp_id]:
+            out[emp_id] = lwd
+    return out
+
+
+def back_after_settlement(floors):
+    """Of the settled men in `floors`, the ones taken on again afterwards.
+
+    A settlement closes every allocation the man holds on his last working
+    day, so one still open, or running past that day, was made after he was
+    settled; so was a join date later than it. The marks alone do not count:
+    a register that keeps marking men who have gone is what a late
+    demobilisation produces, and the stated last day outranks it
+    (owner 2026-08-30). A man who is back is another matter — he was paid to
+    his last day and is owed the days he has worked since (HR 2026-12-12:
+    EMP-0730, settled at SFR on the 12th of November, at AVM from the 25th,
+    and on no November run at all)."""
+    from .models import EmployeeSiteAllocation
+
+    back = set()
+    if not floors:
+        return back
+    for emp_id, to_date in EmployeeSiteAllocation.objects.filter(
+            employee_id__in=list(floors)).values_list("employee_id",
+                                                      "to_date"):
+        if to_date is None or to_date > floors[emp_id]:
+            back.add(emp_id)
+    for emp_id, jd in Employee.objects.filter(
+            id__in=list(floors), join_date__isnull=False).values_list(
+            "id", "join_date"):
+        if jd > floors[emp_id]:
+            back.add(emp_id)
+    return back
+
+
 def window_inputs(employee_ids, site, year, month):
     """Everything paid_window needs for a whole run, in two queries.
 
@@ -166,11 +217,13 @@ def window_inputs(employee_ids, site, year, month):
     return allocs, {i: spans.get(i, (None, None)) for i in ids}
 
 
-def paid_window(employee, site, year, month, allocs=None, span=None):
+def paid_window(employee, site, year, month, allocs=None, span=None,
+                floor=_UNSET):
     """The days of `month` this worker is owed pay for AT THIS SITE.
 
     `allocs` and `span` are the precomputed inputs from window_inputs; left
-    None, the function fetches its own (the per-worker path).
+    None, the function fetches its own (the per-worker path). `floor` is the
+    man's entry in settled_floor, fetched here when it is not passed.
 
     Bounded by three things, because any of them can start or end mid-month:
       * the month itself,
@@ -267,6 +320,17 @@ def paid_window(employee, site, year, month, allocs=None, span=None):
     # of the two is wrong (owner 2026-08-15).
     if jd and start < jd:
         start = jd
+    # ...and never back into days a final settlement has paid. A man settled
+    # on the 12th and at work again from the 25th is owed the month from the
+    # 13th on, by the ordinary rules; without this his whole month would be
+    # counted again, the settled days with it. Only the month the settlement
+    # ended in: the months before it stay as they were.
+    if floor is _UNSET:
+        floor = settled_floor([employee.id]).get(employee.id)
+    m_start = date(year, month, 1)
+    m_end = date(year, month, month_days(year, month))
+    if floor and m_start <= floor <= m_end and start <= floor:
+        start = floor + timedelta(days=1)
     return start, end
 
 
@@ -292,19 +356,25 @@ def pay_site_map(year, month, employee_ids=None):
               .order_by("employee_id", "from_date", "id"))
     if employee_ids is not None:
         allocs = allocs.filter(employee_id__in=employee_ids)
-    out, open_sites = {}, {}
+    out, open_sites, until = {}, {}, {}
     for a in allocs:                      # ordered: the last one wins
         out[a.employee_id] = a.site_id
         if a.to_date is None:
             open_sites.setdefault(a.employee_id, set()).add(a.site_id)
+            until[a.employee_id] = None   # still on one: the paperwork holds
+        elif a.employee_id not in until:
+            until[a.employee_id] = a.to_date
+        elif (until[a.employee_id] is not None
+              and a.to_date > until[a.employee_id]):
+            until[a.employee_id] = a.to_date
     marks = Attendance.objects.filter(day__year=year, day__month=month)
     if employee_ids is not None:
         marks = marks.filter(employee_id__in=employee_ids)
     last_mark = {}
     for r in marks.order_by("employee_id", "day", "id").values(
-            "employee_id", "site_id"):
-        last_mark[r["employee_id"]] = r["site_id"]
-    for emp_id, site_id in last_mark.items():
+            "employee_id", "site_id", "day"):
+        last_mark[r["employee_id"]] = (r["site_id"], r["day"])
+    for emp_id, (site_id, day) in last_mark.items():
         if emp_id not in out:
             out[emp_id] = site_id         # no allocation at all: the register
         elif (len(open_sites.get(emp_id, ())) > 1
@@ -312,6 +382,15 @@ def pay_site_map(year, month, employee_ids=None):
             # Two allocations left open — hired twice, never tidied (EMP-0316:
             # added at SFR, added again at RCM, every mark at SFR). The
             # paperwork cannot decide; the register can.
+            out[emp_id] = site_id
+        elif (until.get(emp_id) is not None and day > until[emp_id]
+              and site_id != out[emp_id]):
+            # Every allocation he held in the month had closed, and another
+            # site marked him after that: he ended the month there, whatever
+            # date his new allocation carries. A man taken on again at AVM
+            # on the 25th had his allocation dated the 1st of the next
+            # month, the day the Director approved it, and so belonged to
+            # the site he had left on the 12th (HR 2026-12-12).
             out[emp_id] = site_id
     return out
 
@@ -394,14 +473,15 @@ def month_prefill(employee, site, year, month, working_days, cap=None):
 def month_window(employee, site, year, month):
     """(start, end) of the man's payable days in the month, across every
     site — end < start means none. The run's "is he owed anything" test."""
+    floor = settled_floor([employee.id]).get(employee.id)
     starts, ends = [], []
     for s in month_sites(employee, year, month) or [site]:
-        a, b = paid_window(employee, s, year, month)
+        a, b = paid_window(employee, s, year, month, floor=floor)
         if a <= b:
             starts.append(a)
             ends.append(b)
     if not starts:
-        return paid_window(employee, site, year, month)
+        return paid_window(employee, site, year, month, floor=floor)
     return min(starts), max(ends)
 
 
@@ -482,12 +562,20 @@ def eligible_workers(site, currency, year, month):
     # to be a flag somebody had to remember to tick, and the once it was
     # forgotten BVR's July run paid three men a second time (owner
     # 2026-08-14). A locked settlement's last working day cannot be forgotten.
-    from .models import PayrollRun
-    settled = PayrollRun.objects.filter(
-        kind=PayrollRun.Kind.SETTLEMENT, status="LOCKED",
-        last_working_day__gte=m_start).values_list("lines__employee_id",
-                                                   flat=True)
-    return qs.exclude(id__in=[i for i in settled if i])
+    #
+    # Unless he came back. A man settled part-way through the month and taken
+    # on again in it was paid to his last working day and no further, and the
+    # month's run is the only place the days since can be paid: men settled
+    # in November 2026 and at work again before it ended were on no run for
+    # those days (HR 2026-12-12). He returns to the run, and
+    # paid_window starts him the day after the settlement. The USD run does
+    # not read the register, so there the settlement still closes the month.
+    settled = {e: d for e, d in settled_floor().items() if d >= m_start}
+    if site is not None:
+        back = back_after_settlement(
+            {e: d for e, d in settled.items() if d < m_end})
+        settled = {e: d for e, d in settled.items() if e not in back}
+    return qs.exclude(id__in=list(settled))
 
 
 def _attendance_prefill(employee, site, year, month, working_days,
@@ -640,6 +728,7 @@ def marked_but_unpayable(site, currency, year, month):
 
     workers = list(eligible_workers(site, currency, year, month))
     allocs, spans = window_inputs([w.id for w in workers], site, year, month)
+    floors = settled_floor([w.id for w in workers])
     marks = Attendance.objects.filter(
         employee_id__in=[w.id for w in workers], day__year=year,
         day__month=month)
@@ -650,7 +739,8 @@ def marked_but_unpayable(site, currency, year, month):
     out = []
     for e in workers:
         w_start, w_end = paid_window(e, site, year, month,
-                                     allocs=allocs[e.id], span=spans[e.id])
+                                     allocs=allocs[e.id], span=spans[e.id],
+                                     floor=floors.get(e.id))
         if w_start <= w_end:
             continue
         n = counts.get(e.id, 0)
@@ -812,6 +902,7 @@ def generate_run(*, site, currency, year, month, working_days, actor):
                        .select_related("job_category").order_by("emp_no"))
         allocs, spans = window_inputs([w.id for w in workers], site, year,
                                       month)
+        floors = settled_floor([w.id for w in workers])
         for emp in workers:
             if site is not None:
                 # his whole month, wherever in it he worked
@@ -819,7 +910,8 @@ def generate_run(*, site, currency, year, month, working_days, actor):
             else:
                 w_start, w_end = paid_window(emp, site, year, month,
                                              allocs=allocs[emp.id],
-                                             span=spans[emp.id])
+                                             span=spans[emp.id],
+                                             floor=floors.get(emp.id))
             if w_start > w_end:
                 continue        # no payable day in this month at this site.
                                 # If the register names him anyway the run
@@ -1166,11 +1258,13 @@ def refresh_run(run, actor):
     line_emp_ids = list(run.lines.values_list("employee_id", flat=True))
     allocs, spans = window_inputs(
         {w.id for w in workers} | set(line_emp_ids), site, run.year, run.month)
+    floors = settled_floor({w.id for w in workers} | set(line_emp_ids))
     for e in workers:
         # An overlapping allocation is not enough: someone who joined after
         # the month ends has no payable days in it.
         w_start, w_end = paid_window(e, site, run.year, run.month,
-                                     allocs=allocs[e.id], span=spans[e.id])
+                                     allocs=allocs[e.id], span=spans[e.id],
+                                     floor=floors.get(e.id))
         if w_start <= w_end:
             eligible[e.id] = e
 
@@ -1193,7 +1287,8 @@ def refresh_run(run, actor):
                 # not ours.
                 w_start, w_end = paid_window(emp, site, run.year, run.month,
                                              allocs=allocs[emp.id],
-                                             span=spans[emp.id])
+                                             span=spans[emp.id],
+                                             floor=floors.get(emp.id))
                 # Only what a person typed counts as a reason to keep the
                 # line. `advance` and `loan` are derived from paid advance
                 # PYRs and recomputed on every refresh, so counting them kept

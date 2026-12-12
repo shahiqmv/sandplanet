@@ -2767,7 +2767,9 @@ class PayrollSheetQueryTests(TestCase):
             self.site, "MVR", 2026, 5))
         self.assertEqual([r["emp_no"] for r in rows], ["EMP-9999"])
         # +2 since 2026-10-06: the pay-site map (allocations, marks)
-        self.assertLess(n, 10, f"{n} queries")
+        # +1 since 2026-12-12: the last settled day of the men on the sheet,
+        # read once for all of them
+        self.assertLess(n, 11, f"{n} queries")
 
     def test_batched_window_agrees_with_the_per_worker_one(self):
         """Same answer whichever way it is asked — including the cases the
