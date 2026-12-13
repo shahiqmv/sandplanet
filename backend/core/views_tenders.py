@@ -14,7 +14,7 @@ from rest_framework.permissions import IsAuthenticated
 from django.utils import timezone
 from rest_framework.response import Response
 
-from . import tender_split
+from . import tender_award, tender_split
 from . import tenders as svc
 from .audit import audit
 
@@ -101,6 +101,11 @@ def _row(t, full=False):
         if doc.current_revision_id else None,
         "awarded_project": (t.awarded_project.code
                             if t.awarded_project_id else None),
+        # an offer of several BOQs can be behind several projects, and can
+        # be awarded in part while the rest is still with the client
+        "awarded_projects": [a.project.code for a in t.awards.all()],
+        "part_awarded": (doc.status in svc.OPEN_STATUSES
+                         and bool(t.awards.all())),
         "assigned_to": (t.assigned_to.full_name if t.assigned_to_id
                         else None),
         "assigned_to_id": t.assigned_to_id,
@@ -134,6 +139,8 @@ def _row(t, full=False):
             "cost_note": t.cost_note,
             # split out of another offer, or split into others
             **tender_split.links(t),
+            # the awards made out of it, and the BOQs still to be awarded
+            **tender_award.payload(t),
             "snapshot": svc.snapshot(t),
             "revisions": [_rev(r) for r in
                           doc.revisions.select_related("created_by",
@@ -446,7 +453,8 @@ def tender_boq_packages(request, pk):
 @permission_classes([IsAuthenticated])
 def tender_boq_package(request, pk, package_id):
     """PUT renames a BOQ, says who prices it or marks it priced. POST takes
-    it off the bill, with what becomes of its lines."""
+    it off the bill, with what becomes of its lines — or, with `move_bill`,
+    moves one of its bills into another BOQ."""
     from . import boq_packages
     from .views_commercial import _boq_payload
     t, err = _boq_target(request, pk, writing=True)
@@ -461,12 +469,57 @@ def tender_boq_package(request, pk, package_id):
         if msg:
             return Response({"detail": msg}, status=400)
         return Response(_boq_payload(t, pkg))
+    if "move_bill" in request.data:
+        # one bill of this BOQ into another, for a bill loaded in the wrong
+        # place — the BOQ itself stays
+        msg = boq_packages.move_bill(
+            pkg, {"bill": request.data.get("move_bill"),
+                  "into": request.data.get("into")}, request.user)
+        if msg:
+            return Response({"detail": msg}, status=400)
+        return Response(_boq_payload(t, pkg))
     msg = boq_packages.remove(pkg, request.data, request.user)
     if msg:
         return Response({"detail": msg}, status=400)
     t.refresh_from_db()
     into = boq_packages.find(svc.boq_for(t), request.data.get("into"))
     return Response(_boq_payload(t, into))
+
+
+@api_view(["POST"])
+@parser_classes([MultiPartParser, FormParser])
+@permission_classes([IsAuthenticated])
+def tender_boq_workbooks(request, pk):
+    """The client's own Excel files, priced in Excel, read as they stand: a
+    BOQ for each workbook, a bill for each of its sections. Without
+    `commit` nothing is written — the answer is what the files hold, how
+    that compares with their own totals, and what loading them would change.
+    """
+    import json
+
+    from . import boq_workbook
+    from .views_commercial import _boq_payload
+    t, err = _boq_target(request, pk, writing=True)
+    if err:
+        return err
+    uploads = request.FILES.getlist("files")
+    try:
+        choices = json.loads(request.data.get("choices") or "{}")
+    except (TypeError, ValueError):
+        choices = {}
+    if not isinstance(choices, dict):
+        choices = {}
+    if str(request.data.get("commit") or "") not in ("1", "true"):
+        out, msg = boq_workbook.plan(t, uploads, choices)
+        if msg:
+            return Response({"detail": msg}, status=400)
+        return Response(out)
+    out, msg = boq_workbook.load(t, uploads, choices, request.user)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    t.refresh_from_db()
+    return Response({**out, "boq": _boq_payload(t, None),
+                     "tender": _row(t, full=True)})
 
 
 @api_view(["POST"])
@@ -680,6 +733,34 @@ def tender_approval_card(request, pk):
     return resp
 
 
+def _kept_pack(t, kind):
+    """The pack as it was issued, where printing it afresh would print
+    something the client was never sent: BOQs of the current revision have
+    been awarded and have left the tender's bill, so the live bill is only
+    what remains. None where the pack is still printed from the bill."""
+    from django.http import HttpResponse
+
+    from . import tender_export
+    from .models import TenderIssue
+    if not svc.awarded_off(t):
+        return None
+    rev = t.document.current_revision
+    ti = TenderIssue.objects.filter(tender=t, revision=rev).first()
+    f = getattr(ti, kind, None) if ti is not None else None
+    if not f:
+        return None
+    with f.open("rb") as fh:
+        body = fh.read()
+    name = f"{t.document.ref}-{rev.rev_label}-as-issued.{kind}"
+    if kind == "pdf":
+        resp = HttpResponse(body, content_type="application/pdf")
+        resp["Content-Disposition"] = f'inline; filename="{name}"'
+    else:
+        resp = HttpResponse(body, content_type=tender_export.XLSX)
+        resp["Content-Disposition"] = f'attachment; filename="{name}"'
+    return resp
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def tender_submission_pdf(request, pk):
@@ -699,6 +780,9 @@ def tender_submission_pdf(request, pk):
     if t.document.current_revision is None:
         return Response({"detail": "There is nothing to submit yet."},
                         status=400)
+    kept = _kept_pack(t, "pdf")
+    if kept is not None:
+        return kept
     ctx = svc.submission_context(t)
     from django.http import HttpResponse
     try:
@@ -741,6 +825,9 @@ def tender_submission_xlsx(request, pk):
             "The Excel version is available once a signatory has cleared "
             "this offer. Until then the draft pack (PDF) is the preview.")},
             status=400)
+    kept = _kept_pack(t, "xlsx")
+    if kept is not None:
+        return kept
     rev = t.document.current_revision.rev_label
     resp = HttpResponse(tender_export.pack_workbook(t),
                         content_type=tender_export.XLSX)

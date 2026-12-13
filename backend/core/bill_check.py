@@ -119,6 +119,10 @@ def money_map(t, items=None):
         else bill_items(t)
     real = [i for i in items if _real(i) and (i.amount or ZERO) > 0]
     total = sum((i.amount for i in real), ZERO)
+    # A bill divided into several BOQs: each bill and each line says which
+    # it is in, and the bills are counted over the whole offer.
+    part = (dict(boq.packages.values_list("id", "name"))
+            if boq is not None else {})
     top, run = [], ZERO
     for i in sorted(real, key=lambda x: x.amount, reverse=True):
         if total <= 0 or len(top) >= TOP_MAX or run / total >= TOP_SHARE:
@@ -127,6 +131,7 @@ def money_map(t, items=None):
         cost = i.cost_amount
         top.append({
             **_line(i),
+            "boq": part.get(i.package_id, ""),
             "share": float((i.amount / total * 100).quantize(Decimal("0.1"))),
             "cum_share": float((run / total * 100).quantize(Decimal("0.1"))),
             "costed": cost is not None,
@@ -134,22 +139,29 @@ def money_map(t, items=None):
             "markup_percent": (float(((i.amount - cost) / cost * 100)
                                      .quantize(Decimal("0.1")))
                                if cost else None)})
-    # A bill divided into several BOQs: each bill says which it is in, and
-    # the bills are counted over the whole offer.
-    part = (dict(boq.packages.values_list("id", "name"))
-            if boq is not None else {})
     bills = [{"no": n,
               "name": (f"{part[b['package']]} — {b['name']}"
                        if b.get("package") in part else b["name"]),
+              "boq": part.get(b.get("package"), ""),
               "lines": b["lines"],
               "first_id": b["first_id"], "amount": str(_q2(b["amount"])),
               "share": (float((b["amount"] / total * 100)
                               .quantize(Decimal("0.1"))) if total else 0)}
              for n, b in enumerate(bill_summary(items), 1)]
     bills.sort(key=lambda b: Decimal(b["amount"]), reverse=True)
+    # where the money is, BOQ by BOQ — in the order of the bill
+    boqs = []
+    for pid, name in part.items():
+        mine = [i for i in real if i.package_id == pid]
+        amount = sum((i.amount for i in mine), ZERO)
+        boqs.append({"name": name, "lines": len(mine),
+                     "amount": str(_q2(amount)),
+                     "share": (float((amount / total * 100)
+                                     .quantize(Decimal("0.1")))
+                               if total else 0)})
     return {"currency": boq.currency if boq is not None else "USD",
             "total": str(_q2(total)), "priced_lines": len(real),
-            "bills": bills, "top": top,
+            "bills": bills, "top": top, "boqs": boqs,
             "top_share": float((run / total * 100).quantize(Decimal("0.1")))
             if total else 0}
 
@@ -462,7 +474,16 @@ def bill_text(t, items):
            "unit | qty | material rate | labour rate | amount | our cost "
            "per unit (material + labour) where one was entered.", ""]
     last_bill = None
+    # A bill divided into several BOQs (FOH, BOH, MEP): each is announced,
+    # because two of them may each hold a "Bill No. 1" of the same name.
+    part = (dict(boq.packages.values_list("id", "name"))
+            if boq is not None else {})
+    last_boq = None
     for i in items:
+        if part and i.package_id != last_boq:
+            last_boq, last_bill = i.package_id, None
+            out.append(f"########## BOQ: {part.get(i.package_id, '—')} "
+                       "##########")
         bill = (i.section or "").strip()
         if bill and bill != last_bill and not i.is_heading:
             out.append(f"===== BILL: {bill} =====")
@@ -831,8 +852,16 @@ def check_payload(c):
             "cost_usd": str(c.cost_usd) if c.cost_usd is not None else None}
 
 
-def flag_payload(f):
-    return {"id": f.id, "source": f.source, "kind": f.kind,
+def flag_payload(f, where=None):
+    """`where` — line id → the name of its BOQ, on a bill divided into
+    several: the flag then says which BOQs its lines are in."""
+    boqs = []
+    if where:
+        for ln in (f.lines or []):
+            name = where.get(ln.get("id"))
+            if name and name not in boqs:
+                boqs.append(name)
+    return {"id": f.id, "source": f.source, "kind": f.kind, "boqs": boqs,
             "effect": f.effect, "effect_label": f.get_effect_display(),
             "confidence": f.confidence, "title": f.title,
             "working": f.working, "settle": f.settle, "lines": f.lines,
@@ -862,15 +891,21 @@ def payload(t, user):
                               0 if f.source == "CLAUDE" else 1,
                               effect.get(f.effect, 9),
                               -(f.amount or ZERO), f.id))
+    part = (dict(boq.packages.values_list("id", "name"))
+            if boq is not None else {})
+    where = {i.id: part[i.package_id] for i in items
+             if i.package_id in part}
     from . import bill_alternatives as alt
     latest = (t.bill_checks.filter(kind="READING")
               .select_related("started_by").first())
     return {"exists": boq is not None and bool(items),
-            "bill_moved_to": (t.awarded_project.code
-                              if boq is None and t.awarded_project_id
-                              else None),
+            "bill_moved_to": (
+                ", ".join(dict.fromkeys(
+                    [a.project.code for a in t.awards.all()]
+                    or [t.awarded_project.code]))
+                if boq is None and t.awarded_project_id else None),
             "money": money_map(t, items),
-            "flags": [flag_payload(f) for f in flags],
+            "flags": [flag_payload(f, where) for f in flags],
             "check": check_payload(latest),
             "estimate": estimate(t, items) if items else None,
             "alternatives": alt.payload(t, items),

@@ -735,10 +735,17 @@ def reconciliation(r):
         CENT, ROUND_HALF_UP)
     now = _bill_now(t).quantize(CENT, ROUND_HALF_UP)
     taken = total(inc) + (total(acc) if final else ZERO)
-    other = now - (base - taken)
+    # BOQs of the base offer the client has since awarded on their own have
+    # left this bill for their projects: said, rather than left to show as
+    # an unexplained change.
+    gone = sum((a.offered or ZERO for a in t.awards.all()
+                if a.revision_id == r.base.revision_id and not a.whole),
+               ZERO)
+    other = now - (base - gone - taken)
     return {
         "currency": t.currency, "final": final,
         "base_rev": r.base.revision.rev_label, "base_total": base,
+        "awarded": gone,
         "included": total(inc), "included_labels": [o.label for o in inc],
         "accepted": total(acc), "accepted_labels": [o.label for o in acc],
         "declined": total(dec), "declined_labels": [o.label for o in dec],
@@ -813,6 +820,9 @@ def _line_payload(line, o, rate):
         in_step = _same(_read(it), line.now if o.applied else line.was)
     return {"id": line.id, "item_id": line.item_id,
             "item_code": line.item_code, "section": line.section,
+            # which BOQ of a divided bill (FOH, BOH, MEP) the line is in
+            "boq": (it.package.name if it is not None and it.package_id
+                    else ""),
             "on_bill": it is not None, "in_step": in_step,
             "was": _side(line.was, rate), "now": _side(line.now, rate),
             "saving": (_amount(line.was, rate)
@@ -823,10 +833,12 @@ def _line_payload(line, o, rate):
 def option_payload(o, r=None, rate=None):
     r = r or o.round
     lines = [_line_payload(x, o, rate)
-             for x in o.lines.select_related("item")]
+             for x in o.lines.select_related("item__package")]
     q = o.quote
     return {
         "id": o.id, "number": o.number, "label": o.label, "title": o.title,
+        # the BOQs its lines are in, on a bill divided into several
+        "boqs": list(dict.fromkeys(x["boq"] for x in lines if x["boq"])),
         "kind": o.kind, "kind_label": o.get_kind_display(),
         "description": o.description, "implication": o.implication,
         "evidence": o.evidence,
@@ -869,9 +881,29 @@ def round_payload(r, rate=None):
         "decision_ref": r.decision_ref, "decision_date": r.decision_date,
         "has_letter": bool(r.client_letter),
         "letter_name": r.client_letter_name,
-        "options": [option_payload(o, r, rate) for o in r.options.all()],
+        "options": (options := [option_payload(o, r, rate)
+                                for o in r.options.all()]),
+        "by_boq": _by_boq(options),
         "recon": reconciliation(r), "house": house(r),
     }
+
+
+def _by_boq(options):
+    """What the round's live options save in each BOQ of a divided bill
+    (FOH, BOH, MEP), in the offer's currency. [] where no line is in one."""
+    out = {}
+    for o in options:
+        if o["status"] != Live:
+            continue
+        for x in o["lines"]:
+            if not x["boq"]:
+                continue
+            g = out.setdefault(x["boq"], {"boq": x["boq"], "saving": ZERO,
+                                          "options": []})
+            g["saving"] += x["saving"]
+            if o["label"] not in g["options"]:
+                g["options"].append(o["label"])
+    return list(out.values())
 
 
 def _bill_lines(t, r, rate):
@@ -880,6 +912,7 @@ def _bill_lines(t, r, rate):
     if boq is None:
         return []
     taken = _taken(r)
+    part = dict(boq.packages.values_list("id", "name"))
     out = []
     for it in boq.items.all().order_by("sort_order", "id"):
         if it.is_heading or it.is_discount:
@@ -887,7 +920,9 @@ def _bill_lines(t, r, rate):
         vals = _read(it)
         o = taken.get(it.id)
         out.append({"id": it.id, "item_code": it.item_code,
-                    "section": it.section, **_side(vals, rate),
+                    "section": it.section,
+                    "boq": part.get(it.package_id, ""),
+                    **_side(vals, rate),
                     "taken_by": o.label if o is not None else None,
                     "taken_by_id": o.id if o is not None else None})
     return out
@@ -907,6 +942,9 @@ def payload(t, user):
         "split": bool(boq is not None and boq.split_rates),
         "can_manage": manage, "can_open": manage and why is None,
         "why_not": why,
+        # the BOQs of a divided bill, in order — the screen groups by them
+        "boqs": (list(boq.packages.values_list("name", flat=True))
+                 if boq is not None else []),
         "rounds": [round_payload(r, rate) for r in reversed(rs)],
         "bill": [], "quotes": [], "flags": [],
     }
@@ -1179,13 +1217,21 @@ def for_project(project):
     """The alternatives a job was awarded on: every option in force on the
     bill when it came over from the tender. Whoever approves or buys the
     material reads these before working from the original specification."""
+    from django.db.models import Q
     out = []
     opts = (TenderVeOption.objects
-            .filter(round__tender__awarded_project=project, status=Live,
-                    applied=True)
+            .filter(Q(round__tender__awarded_project=project)
+                    | Q(round__tender__awards__project=project),
+                    status=Live, applied=True)
             .select_related("round__tender__document", "quote")
-            .prefetch_related("lines").order_by("number"))
+            .prefetch_related("lines__item").distinct().order_by("number"))
+    mine = getattr(project, "boq", None)
     for o in opts:
+        # An offer awarded BOQ by BOQ is behind several projects: an option
+        # belongs to the one its lines went to.
+        bills = {x.item.boq_id for x in o.lines.all() if x.item_id}
+        if bills and (mine is None or mine.id not in bills):
+            continue
         q = o.quote
         out.append({
             "id": o.id, "label": o.label, "title": o.title,

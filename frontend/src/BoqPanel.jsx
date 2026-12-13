@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useRef, useState } from "react";
 import { api, apiUpload } from "./api.js";
+import BoqWorkbooks, { WorkbookSource } from "./BoqWorkbooks.jsx";
 import { PriceLookupButton } from "./PriceLookup.jsx";
 import { QuoteForm } from "./TendersPage.jsx";
 import { Chip, Eyebrow, buttonStyle, card, ghostButton, inputStyle, td, th }
@@ -47,7 +48,7 @@ function RowTools({ rows, i, setRows, blank }) {
 // The project's Bill of Quantities — the priced contract schedule the QS runs
 // progress claims against. Import from Excel (or edit by hand), reconcile to
 // the contract value, then lock it to start claiming.
-export default function BoqPanel({ projectId, project, me, base }) {
+export default function BoqPanel({ projectId, project, me, base, onChanged }) {
   // Where this bill lives. A tender is priced before there is a project, and
   // an award hands that same bill to the project — so one editor drives both
   // (owner 2026-09-08). Unit mode, claims and locking are project-only and
@@ -72,6 +73,8 @@ export default function BoqPanel({ projectId, project, me, base }) {
   // none open is the grand summary.
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState(false);
+  // the client's own Excel files, where the tender is priced in them
+  const [books, setBooks] = useState(false);
   const pkgId = boq?.package || null;
   const q = pkgId ? `?package=${pkgId}` : "";
 
@@ -291,6 +294,15 @@ export default function BoqPanel({ projectId, project, me, base }) {
                  style={{ ...ghostButton, textDecoration: "none",
                           padding: "4px 12px" }}>⬇ Template</a>
             )}
+            {canDivide && (
+              <button style={{ ...buttonStyle, padding: "4px 12px" }}
+                      disabled={busy} onClick={() => setBooks(true)}
+                      title={"For a tender priced in the client's own Excel "
+                        + "files: read the whole set as it stands — a BOQ "
+                        + "for each workbook — and read it again whenever "
+                        + "the rates change"}>
+                ⬆ Client's Excel files</button>
+            )}
             {canDivide && !divided && (
               <button style={{ ...ghostButton, padding: "4px 12px" }}
                       disabled={busy} onClick={() => setAdding(true)}
@@ -385,6 +397,17 @@ export default function BoqPanel({ projectId, project, me, base }) {
                     setRemoving(false);
                   }
                 }} />)}
+      {pkg && (
+        <WorkbookSource source={pkg.source} currency={boq.currency}
+                        canRead={canDivide}
+                        onReadAgain={() => setBooks(true)} />)}
+      {books && (
+        <BoqWorkbooks root={root} currency={boq.currency}
+                      onClose={() => setBooks(false)}
+                      onLoaded={(out) => {
+                        setBooks(false); setBoq(out.boq); setPending(null);
+                        onChanged?.();
+                      }} />)}
       {reading && mine && (
         <div style={{ display: "flex", alignItems: "center", gap: 10,
           padding: "8px 10px", borderRadius: 8, background: "#fff8e6",
@@ -440,7 +463,12 @@ export default function BoqPanel({ projectId, project, me, base }) {
         </p>
       ) : (
         <>
-          <BillSummary boq={shown} />
+          <BillSummary boq={shown}
+            moveTo={pkg && canDivide
+              ? packages.filter((p) => p.id !== pkg.id) : []}
+            busy={busy}
+            onMove={(first, into) => pkgCall(`/${pkg.id}`, "POST",
+              { move_bill: first, into })} />
           <VeAccepted boq={boq} />
           <BoqTable boq={shown} working={onTender}
                     onWork={canEdit || onTender ? setWorkItem : null} />
@@ -1160,9 +1188,12 @@ function GrandSummary({ boq, packages, canEdit, busy, onOpen, onOrder }) {
   );
 }
 
-function BillSummary({ boq }) {
+function BillSummary({ boq, moveTo = [], busy, onMove }) {
   const bills = boq.bills || [];
   if (bills.length < 2) return null;
+  // A bill loaded under the wrong BOQ is moved to the right one from here,
+  // with its lines and what was worked on them (owner 2026-12-13).
+  const canMove = moveTo.length > 0 && !!onMove;
   // A project's bill won as several BOQs shows them all: each bill says
   // which BOQ it is in. With one BOQ open on a tender that would only repeat
   // the BOQ's name down the column.
@@ -1200,6 +1231,7 @@ function BillSummary({ boq }) {
               <th style={{ ...th, textAlign: "right", width: 140 }}>
                 Amount ({boq.currency})</th>
               <th style={{ ...th, textAlign: "right", width: 64 }}>Share</th>
+              {canMove && <th style={{ ...th, width: 150 }} />}
             </tr>
           </thead>
           <tbody>
@@ -1220,6 +1252,24 @@ function BillSummary({ boq }) {
                   {total > 0 && Number(b.amount)
                     ? `${(Number(b.amount) / total * 100).toFixed(1)}%` : "—"}
                 </td>
+                {canMove && (
+                  <td style={{ ...td, textAlign: "right" }}>
+                    <select value="" disabled={busy}
+                            aria-label={`Move ${b.name} to another BOQ`}
+                            title="Move this bill, with its lines, to another BOQ"
+                            onChange={(e) => {
+                              const into = moveTo.find(
+                                (p) => String(p.id) === e.target.value);
+                              if (into && window.confirm(
+                                `Move "${b.name}" (${b.lines} lines) to `
+                                + `${into.name}?`)) onMove(b.first_id, into.id);
+                            }}
+                            style={{ fontSize: 11.5, padding: "2px 4px",
+                                     maxWidth: 140, color: "var(--muted)" }}>
+                      <option value="">Move to…</option>
+                      {moveTo.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>))}
+                    </select></td>)}
               </tr>
             ))}
           </tbody>
@@ -1230,6 +1280,7 @@ function BillSummary({ boq }) {
               {split && <td style={foot}>{fmt(boq.total_install)}</td>}
               <td style={foot}>{fmt(boq.total)}</td>
               <td style={foot} />
+              {canMove && <td style={foot} />}
             </tr>
           </tfoot>
         </table>

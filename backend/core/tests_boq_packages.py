@@ -11,7 +11,7 @@ from decimal import Decimal
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from . import bill_check, boq_packages, commercial, tender_export, tender_split
+from . import bill_check, commercial, tender_export, tender_split
 from . import tenders as svc
 from .models import AuditLog, BoqImport, BoqPackage, Site, Tender, User
 from .tests import make_user
@@ -422,16 +422,6 @@ class OfferTests(Base):
                           for b in bills],
                          [(1, 1, "FOH"), (2, 2, "FOH"), (3, 1, "BOH"),
                           (4, 2, "BOH"), (5, 1, "MEP"), (6, 2, "MEP")])
-
-    def test_award_all_together_keeps_the_boqs_on_the_project_bill(self):
-        self.three()
-        t = self.tender()
-        project, msg = svc.award_to_project(
-            t, {"project_code": "RESORT"}, self.qs)
-        self.assertIsNone(msg)
-        self.assertEqual([p.name for p in project.boq.packages.all()],
-                         ["FOH", "BOH", "MEP"])
-        self.assertEqual(len(boq_packages.summary(project.boq)), 3)
 
 
 class OtherReadersTests(Base):

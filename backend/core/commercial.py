@@ -1304,6 +1304,10 @@ def set_claim_status(claim, to_status, actor):
     return claim, None
 
 
+# Where the variation lines of a claim sit, on a contract of several BOQs.
+VO_GROUP = "Variations"
+
+
 def _heading_map(items):
     """Map each priced item id → the title of the heading row above it, walking
     the schedule in order. Bills are defined by heading rows (the QS ticks a row
@@ -1516,6 +1520,14 @@ def claim_valuation(claim, _cache=None):
     # unless it carries its own finer Section tag.
     boq = getattr(project, "boq", None)
     boq_head = _heading_map(boq.items.all()) if boq else {}
+    # A contract of several BOQs (FOH, BOH, MEP awarded together): each
+    # line says which it is in, so the claim is read and totalled BOQ by
+    # BOQ — two of them each have a "Bill No. 1", and by name alone the two
+    # ran together in the summary (owner 2026-12-13). A bill of one BOQ, or
+    # of none, is valued and shown exactly as before.
+    part = dict(boq.packages.values_list("id", "name")) if boq else {}
+    if len(part) < 2:
+        part = {}
     vo_head = {}
     for v in project.variations.filter(status="APPROVED").prefetch_related(
             "items"):
@@ -1649,6 +1661,8 @@ def claim_valuation(claim, _cache=None):
             k1 += cum_val
         lines.append({
             "id": ci.id, "source": ci.source,
+            "package": ("" if not part else VO_GROUP if is_vo
+                        else part.get(getattr(line, "package_id", None), "")),
             "section": disp_section,
             "item_code": line.item_code, "description": line.description,
             "unit": disp_unit, "contract_qty": disp_qty, "rate": rate,
@@ -1765,19 +1779,31 @@ def claim_valuation(claim, _cache=None):
     net_to_pay_cumulative = total_cumulative - _deductions_to_date(
         claim, ledger=ledger)
 
-    secs = OrderedDict()
+    secs, packs = OrderedDict(), OrderedDict()
     for ln in lines:
         s = ln["section"] or "—"
-        d = secs.setdefault(s, {"section": s, "previous": ZERO,
-                                "current": ZERO, "cumulative": ZERO})
+        pk = ln.get("package") or ""
+        d = secs.setdefault((pk, s), {"package": pk, "section": s,
+                                      "previous": ZERO, "current": ZERO,
+                                      "cumulative": ZERO})
         d["previous"] += ln["previous_value"]
         d["current"] += ln["current_value"]
         d["cumulative"] += ln["cumulative_value"]
+        if part:
+            g = packs.setdefault(pk, {"package": pk, "contract": ZERO,
+                                      "previous": ZERO, "current": ZERO,
+                                      "cumulative": ZERO})
+            g["contract"] += ln["contract_amount"]
+            g["previous"] += ln["previous_value"]
+            g["current"] += ln["current_value"]
+            g["cumulative"] += ln["cumulative_value"]
 
     _apply_basis_to_lines(claim.basis, lines)
     result = {
         "lines": lines,
         "section_summary": list(secs.values()),
+        # each BOQ of a contract of several; [] on any other
+        "package_summary": list(packs.values()),
         "deduction_lines": deduction_lines,
         # earlier claims' back charges this claim does not restate
         "carried_deductions": _carried_deductions(claim, ledger),
@@ -2136,9 +2162,11 @@ def _valuation_detail(lines):
            "cumulative": ZERO}
     for ln in lines:
         key = ln["section"] or ""
-        g = secs.setdefault(key, {"section": key, "lines": [],
-                                  "contract": ZERO, "previous": ZERO,
-                                  "current": ZERO, "cumulative": ZERO})
+        pk = ln.get("package") or ""
+        g = secs.setdefault((pk, key), {
+            "section": key, "package": pk, "lines": [],
+            "contract": ZERO, "previous": ZERO,
+            "current": ZERO, "cumulative": ZERO})
         g["lines"].append(ln)
         for k in ("contract", "previous", "current", "cumulative"):
             src = {"contract": "contract_amount", "previous": "previous_value",
@@ -2146,7 +2174,24 @@ def _valuation_detail(lines):
                    "cumulative": "cumulative_value"}[k]
             g[k] += ln[src]
             tot[k] += ln[src]
-    return list(secs.values()), tot
+    out = list(secs.values())
+    # A contract of several BOQs: the first bill of each BOQ carries its
+    # name (`package_head`) and the last its total (`package_foot`), so the
+    # valuation prints BOQ by BOQ with a total for each.
+    run = None
+    for i, g in enumerate(out):
+        if not g["package"]:
+            continue
+        if run is None or run["package"] != g["package"]:
+            run = {"package": g["package"], "contract": ZERO,
+                   "previous": ZERO, "current": ZERO, "cumulative": ZERO}
+            g["package_head"] = g["package"]
+        for k in ("contract", "previous", "current", "cumulative"):
+            run[k] += g[k]
+        last = i + 1 == len(out) or out[i + 1]["package"] != g["package"]
+        if last:
+            g["package_foot"] = run
+    return out, tot
 
 
 def claim_pdf_context(claim):

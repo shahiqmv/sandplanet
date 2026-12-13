@@ -311,6 +311,8 @@ urlpatterns = [
          tenders_api.tender_boq_item_workings, name="tender-boq-workings"),
     path("tenders/<int:pk>/boq/workings/search",
          tenders_api.tender_workings_search, name="tender-workings-search"),
+    path("tenders/<int:pk>/boq/workbooks", tenders_api.tender_boq_workbooks,
+         name="tender-boq-workbooks"),
     path("tenders/<int:pk>/boq/capture", tenders_api.tender_boq_capture,
          name="tender-boq-capture"),
     path("tenders/<int:pk>/boq/capture/draft", tenders_api.tender_boq_draft,

@@ -368,6 +368,8 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
   // back charges earlier claims raised that this claim does not restate —
   // and, of those, the ones the list being edited has not picked up either
   const carried = d.carried_deductions || [];
+  // each BOQ of a contract of several; none on any other contract
+  const boqs = d.package_summary || [];
   const pending = carried.filter((dl) =>
     !deds.some((row) => sameName(row.label, dl.label)));
   const measured = meta.basis === "MEASURED";
@@ -536,23 +538,44 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
         <div style={{ flex: "1 1 240px", maxHeight: 420, overflowY: "auto" }}>
           <div style={{ fontSize: 11, color: "var(--muted)",
                         textTransform: "uppercase", letterSpacing: ".04em",
-                        marginBottom: 4 }}>By bill / section</div>
+                        marginBottom: 4 }}>
+            {boqs.length > 0 ? "By BOQ and bill" : "By bill / section"}</div>
           <table style={{ width: "100%", borderCollapse: "collapse",
                           fontSize: 12 }}>
             <thead><tr>
-              <th style={stuck}>Section</th>
+              <th style={stuck}>{boqs.length > 0 ? "BOQ / bill" : "Section"}</th>
               <th style={{ ...stuck, textAlign: "right" }}>This claim</th>
               <th style={{ ...stuck, textAlign: "right" }}>Cumulative</th>
             </tr></thead>
             <tbody>
-              {d.section_summary.map((s) => (
-                <tr key={s.section}>
-                  <td style={td}>{s.section}</td>
-                  <td style={{ ...td, textAlign: "right" }}>{fmt(s.current)}</td>
-                  <td style={{ ...td, textAlign: "right" }}>
-                    {fmt(s.cumulative)}</td>
-                </tr>
-              ))}
+              {d.section_summary.map((s, i) => {
+                // A contract of several BOQs (FOH, BOH, MEP): each BOQ's
+                // own total sits above its bills (owner 2026-12-13).
+                const g = s.package
+                  && s.package !== d.section_summary[i - 1]?.package
+                  ? boqs.find((b) => b.package === s.package) : null;
+                return (
+                  <Fragment key={`${s.package || ""}|${s.section}`}>
+                    {g && (
+                      <tr style={{ background: "var(--sky-soft,#eef4f9)",
+                                   fontWeight: 700, color: "var(--navy)" }}>
+                        <td style={td}>{g.package}</td>
+                        <td style={{ ...td, textAlign: "right" }}>
+                          {fmt(g.current)}</td>
+                        <td style={{ ...td, textAlign: "right" }}>
+                          {fmt(g.cumulative)}</td>
+                      </tr>)}
+                    <tr>
+                      <td style={{ ...td,
+                                   paddingLeft: boqs.length > 0 ? 16 : undefined }}>
+                        {s.section}</td>
+                      <td style={{ ...td, textAlign: "right" }}>
+                        {fmt(s.current)}</td>
+                      <td style={{ ...td, textAlign: "right" }}>
+                        {fmt(s.cumulative)}</td>
+                    </tr>
+                  </Fragment>);
+              })}
             </tbody>
           </table>
         </div>
@@ -710,7 +733,17 @@ function ClaimEditor({ claimId, ccy, canEdit, canCertify, isAdmin, canBill,
                 {/* group header whenever the bill / model section changes —
                     a 1,500-line measured bill is unreadable flat (owner
                     2026-08-11) */}
-                {ln.section && ln.section !== d.lines[i - 1]?.section && (
+                {ln.package && ln.package !== d.lines[i - 1]?.package && (
+                  <tr>
+                    <td colSpan={measured ? 10 : 8}
+                        style={{ ...td, background: "var(--navy)",
+                                 color: "#fff", fontWeight: 700,
+                                 fontSize: 12.5, letterSpacing: ".03em" }}>
+                      {ln.package}</td>
+                  </tr>
+                )}
+                {ln.section && (ln.section !== d.lines[i - 1]?.section
+                    || (ln.package || "") !== (d.lines[i - 1]?.package || "")) && (
                   <tr>
                     <td colSpan={measured ? 10 : 8}
                         style={{ ...td, background: "var(--sky-soft,#eef4f9)",

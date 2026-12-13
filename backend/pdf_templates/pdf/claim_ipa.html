@@ -25,6 +25,10 @@
                        text-transform: uppercase; letter-spacing: .03em;
                        font-size: 8pt; }
   table.dv tr.sub td { font-weight: 700; background: #FAFCFD; }
+  /* a contract of several BOQs: each BOQ's name above its bills, its total below */
+  table.dv tr.boq td { background: #DCE8F1; font-weight: 800; color: {% brand "heading" %};
+                       font-size: 8.5pt; text-transform: uppercase; letter-spacing: .3px; }
+  table.dv tr.boqsub td { background: #E6EEF4; font-weight: 800; color: {% brand "heading" %}; }
   table.dv tr.grand td { background: #BFD3E3; font-weight: 800; color: {% brand "heading" %};
                          font-size: 8.8pt; }
   table.dv tbody tr { page-break-inside: avoid; }
@@ -86,6 +90,7 @@
   </tr></thead>
   <tbody>
     {% for s in detail_sections %}
+    {% if s.package_head %}<tr class="boq"><td colspan="7">{{ s.package_head }}</td></tr>{% endif %}
     {% if s.section %}<tr class="sec"><td colspan="7">{{ s.section }}</td></tr>{% endif %}
     {% for ln in s.lines %}
     <tr>
@@ -105,6 +110,15 @@
       <td class="num">{{ s.current|floatformat:3 }}</td>
       <td class="num">{{ s.cumulative|floatformat:3 }}</td>
     </tr>
+    {% if s.package_foot %}
+    <tr class="boqsub">
+      <td colspan="2">{{ s.package_foot.package }} — total</td>
+      <td class="num">{{ s.package_foot.contract|floatformat:3 }}</td><td></td>
+      <td class="num">{{ s.package_foot.previous|floatformat:3 }}</td>
+      <td class="num">{{ s.package_foot.current|floatformat:3 }}</td>
+      <td class="num">{{ s.package_foot.cumulative|floatformat:3 }}</td>
+    </tr>
+    {% endif %}
     {% endfor %}
     <tr class="grand">
       <td colspan="2">Total value of works</td>

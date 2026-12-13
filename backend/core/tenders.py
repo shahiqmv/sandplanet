@@ -18,7 +18,7 @@ from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from django.db import transaction
 
 from .audit import audit
-from .models import (Document, DocumentRevision, Project, Site, Tender,
+from .models import (Document, DocumentRevision, Site, Tender,
                      TenderEvent, TenderQuery, TenderQueryItem, User)
 from .numbering import next_ref
 
@@ -57,6 +57,7 @@ def visible_to(user, qs=None):
     """
     qs = qs if qs is not None else Tender.objects.all()
     qs = qs.select_related("document", "document__site", "awarded_project")
+    qs = qs.prefetch_related("awards__project")
     if user.role != "PM":
         return qs
     from .models import SitePmHistory
@@ -342,10 +343,22 @@ def add_revision(t, data, actor):
     # copy here, at the last moment the bill still reads as it was sent.
     if cur is not None:
         freeze(t, cur, actor, at_issue=False)
+    payload = _payload(data, base=(cur.payload if cur else None))
+    # Part of the issued offer has been awarded and its BOQs have left for
+    # their projects: the further price is for what is still here, and it
+    # starts from what that was offered at, not from the whole.
+    gone = awarded_off(t)
+    if gone and "value" not in data:
+        left = still_offered(t, _dec(payload.get("value")))
+        if left is not None:
+            payload["value"] = str(left)
+        if t.value_submitted is not None:
+            t.value_submitted = still_offered(t, t.value_submitted)
+            t.save(update_fields=["value_submitted"])
     doc.revisions.update(is_current=False)
     rev = DocumentRevision.objects.create(
         document=doc, rev_label=f"R{n}", created_by=actor,
-        payload=_payload(data, base=(cur.payload if cur else None)))
+        payload=payload)
     doc.current_revision = rev
     # A further price means we are working again, not that the last
     # submission is undone — it stays issued, on the record. And it walks the
@@ -945,58 +958,30 @@ def boq_for(t):
     return getattr(t, "boq", None)
 
 
-@transaction.atomic
-def award_to_project(t, data, actor):
-    """Turn a won offer into the job, and hand the BOQ over.
+def awarded_off(t):
+    """What the BOQs already awarded off the CURRENT revision were offered
+    at, while the rest of it is still on the tender.
 
-    The BOQ is REASSIGNED, not copied: a copy would leave two priced bills
-    that can drift apart, and the whole point of pricing inside the system is
-    that the awarded bill is the one that was offered (owner 2026-09-08).
-    """
-    code = (data.get("project_code") or "").strip()[:12]
-    if not code:
-        return None, "Give the new project a code (e.g. SOUT JT)."
-    site = t.document.site
-    if Project.objects.filter(site=site, code=code).exists():
-        return None, f"{site.code} already has a project coded {code}."
-    project = Project.objects.create(
-        site=site, code=code,
-        title=(data.get("project_title") or t.title).strip(),
-        scope=t.scope,
-        status=Project.Status.AWARDED,
-        contract_value=t.value_awarded or t.value_submitted,
-        loa_date=t.outcome_date,
-        loa_ref=t.outcome_ref or "",
-    )
-    boq = boq_for(t)
-    converted = None
-    cur = t.document.current_revision
-    if boq is not None and cur is not None and cur.issued_at is not None:
-        # The bill is about to leave the tender for the project, where it
-        # will be claimed against and varied. The offer keeps its own copy.
-        freeze(t, cur, actor, at_issue=False)
-    if boq is not None:
-        rate = offer_rate(t)
-        if rate is not None:
-            # The contract is in rufiyaa: the bill the project claims against
-            # must carry the rufiyaa rates the client was shown.
-            converted = _bill_to_mvr(boq, rate)
-        # The bill is in the currency the offer was made in. It always said
-        # USD before, whatever the offer's currency was.
-        boq.currency = t.currency
-        boq.tender = None
-        boq.project = project
-        boq.save(update_fields=["tender", "project", "currency"])
-    t.awarded_project = project
-    t.save(update_fields=["awarded_project"])
-    # The supplier quotes behind the price go with the bill: they are the
-    # start of the project's procurement schedule (owner 2026-09-17).
-    quotes_moved = t.quotes.update(project=project)
-    audit("tender", t.id, "TENDER_BECAME_PROJECT", actor=actor,
-          detail={"ref": t.document.ref, "project": project.code,
-                  "boq_moved": boq is not None, "quotes": quotes_moved,
-                  "currency": t.currency, **(converted or {})})
-    return project, None
+    An offer of several BOQs can be awarded one BOQ at a time
+    (core/tender_award.py). The awarded lines leave for their project, so
+    the bill left here is smaller than the value the revision went out at;
+    this is the difference, and it is what lets the snapshot and the money
+    stack go on describing what is still on offer. Nothing once the tender
+    has closed, or once a further revision has been priced for the rest —
+    that revision's value is the remainder's own."""
+    if not t.pk or boq_for(t) is None:
+        return Decimal("0")
+    cur = t.document.current_revision_id
+    return sum((a.offered or Decimal("0") for a in t.awards.all()
+                if a.revision_id == cur and not a.whole), Decimal("0"))
+
+
+def still_offered(t, value):
+    """`value` — what the current revision offered — less what has been
+    awarded off it. None stays None."""
+    if value is None:
+        return None
+    return value - awarded_off(t)
 
 
 def _bill_to_mvr(boq, rate):
@@ -1161,42 +1146,34 @@ def record_outcome(t, outcome, data, actor):
     if outcome == "WITHDRAWN" and not str(data.get("lost_reason") or "").strip():
         return ("Say why the tender is being withdrawn. Withdrawing closes "
                 "it: nothing more can be priced, changed or sent.")
+    if outcome == "AWARDED":
+        # A won offer becomes the job — all of it, or the BOQs the client
+        # has awarded (core/tender_award.py). Everything is checked there
+        # before anything is written, so an award that cannot be made leaves
+        # the tender as it was.
+        from . import tender_award
+        return tender_award.award(t, data, actor)
+    # Some of the offer has already been awarded: this is the client's
+    # answer on the REST of it. The tender has made a project, so it closes
+    # as awarded, with what was said of the remainder kept beside it.
+    part = t.awards.exists()
     was = doc.status
     t.outcome_date = data.get("outcome_date") or date.today()
-    t.outcome_ref = (data.get("outcome_ref") or "")[:60]
-    if outcome == "AWARDED":
-        t.value_awarded = _dec(data.get("value_awarded")) or t.value_submitted
-    else:
-        t.lost_reason = data.get("lost_reason", "")
-        t.lost_to = (data.get("lost_to") or "")[:160]
+    if not part:
+        t.outcome_ref = (data.get("outcome_ref") or "")[:60]
+    t.lost_reason = data.get("lost_reason", "")
+    t.lost_to = (data.get("lost_to") or "")[:160]
     t.save()
-    doc.status = outcome
+    to = "AWARDED" if part else outcome
+    doc.status = to
     doc.save(update_fields=["status"])
-    audit("tender", t.id, f"TENDER_{outcome}", actor=actor,
-          from_state=was, to_state=outcome,
+    audit("tender", t.id,
+          f"TENDER_REST_{outcome}" if part else f"TENDER_{outcome}",
+          actor=actor, from_state=was, to_state=to,
           detail={"ref": doc.ref, "on": str(t.outcome_date),
                   "their_ref": t.outcome_ref,
                   **({"reason": t.lost_reason[:300]}
-                     if outcome != "AWARDED" and t.lost_reason else {})})
-    if outcome == "AWARDED":
-        # A won offer becomes the job. Asking for the code here rather than
-        # inventing one keeps the project register readable — the codes are a
-        # human convention (SOUT JT, NORTH JT), not a serial.
-        _p, msg = award_to_project(t, data, actor)
-        if msg:
-            return msg
-        # The site was opened to tender for this; the client's award is what
-        # moves it on (owner 2026-09-15). A site already awarded or active
-        # (a second job on a running site) is left where it is.
-        site = doc.site
-        if site.status == Site.Status.TENDERING:
-            site.status = Site.Status.AWARDED
-            site.award_date = site.award_date or t.outcome_date
-            site.save(update_fields=["status", "award_date"])
-            audit("site", site.id, "SITE_STATUS_CHANGED", actor=actor,
-                  from_state="TENDERING", to_state="AWARDED",
-                  detail={"code": site.code, "tender": doc.ref,
-                          "reason": f"Awarded by the client — {doc.ref}"})
+                     if t.lost_reason else {})})
     return None
 
 
@@ -1210,12 +1187,16 @@ def reopen(t, data, actor):
     if actor.role not in DETAIL_ROLES:
         return "The Director or Admin reopens a tender."
     doc = t.document
-    if doc.status == "AWARDED":
+    # Awarded in part, and the rest then recorded as not awarded: the BOQs
+    # that were not awarded are still on the tender's bill, so that answer
+    # can be taken back. The awards already made stand — each is a project.
+    rest = doc.status == "AWARDED" and boq_for(t) is not None
+    if doc.status == "AWARDED" and not rest:
         return ("An awarded tender has become a project — it is not "
                 "reopened.")
     # REPLACED: a split made by mistake. The offers split out of it stay as
     # they are — each is withdrawn on its own if it is not wanted.
-    if doc.status not in ("WITHDRAWN", "LOST", "REPLACED"):
+    if doc.status not in ("WITHDRAWN", "LOST", "REPLACED") and not rest:
         return "This tender is open."
     reason = str(data.get("comment") or "").strip()
     if not reason:
@@ -1224,7 +1205,8 @@ def reopen(t, data, actor):
     rev = doc.current_revision
     back = "ISSUED" if rev is not None and rev.issued_at else "DRAFT"
     t.outcome_date = None
-    t.outcome_ref = ""
+    if not rest:
+        t.outcome_ref = ""
     t.lost_reason = ""
     t.lost_to = ""
     t.save(update_fields=["outcome_date", "outcome_ref", "lost_reason",
@@ -1350,8 +1332,10 @@ def money_stack(t, bill_total, bill_total_usd=None):
     on what is left, because GST is charged on what the client actually pays
     (owner 2026-09-10).
     """
-    sub = (t.value_submitted if t.value_submitted is not None
-           else bill_total) or Decimal("0")
+    # less the BOQs already awarded off this revision — the stack is of what
+    # is still on offer, and the bill beside it is what is still here
+    sub = (still_offered(t, t.value_submitted)
+           if t.value_submitted is not None else bill_total) or Decimal("0")
     discount = t.discount_amount or Decimal("0")
     after_discount = sub - discount
     items = [{"label": i.label, "amount": i.amount}
@@ -1409,6 +1393,8 @@ def snapshot(t):
     value = _dec((rev.payload or {}).get("value")) if rev else None
     if value is None:
         value = t.value_submitted
+    # an offer awarded in part: what is still on it
+    value = still_offered(t, value)
     from .commercial import cost_summary, manpower_summary
     cs = cost_summary(list(boq.items.all())) if boq is not None else {
         "estimated_cost": Decimal("0"), "priced_lines": 0, "costed_lines": 0}
@@ -1791,7 +1777,7 @@ def submission_context(t):
         "bill_compact": split and rate is not None,
         "offered": stack["subtotal"],
         "diverges": (t.value_submitted is not None
-                     and abs(t.value_submitted - bill_total)
+                     and abs(still_offered(t, t.value_submitted) - bill_total)
                      >= Decimal("0.01")),
         "stack": stack,
         "terms": [(k, v) for k, v in terms if v],

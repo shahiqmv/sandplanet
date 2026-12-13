@@ -55,7 +55,9 @@ def summary(boq, items=None):
     from .commercial import bill_summary, cost_summary
     if boq is None:
         return []
-    pkgs = list(boq.packages.select_related("assigned_to", "priced_by"))
+    from .boq_workbook import source_payload
+    pkgs = list(boq.packages.select_related(
+        "assigned_to", "priced_by", "source_read_by", "source_attachment"))
     if not pkgs:
         return []
     if items is None:
@@ -83,6 +85,8 @@ def summary(boq, items=None):
             "priced": p.priced_at is not None,
             "priced_at": p.priced_at,
             "priced_by": (p.priced_by.full_name if p.priced_by_id else ""),
+            # the client's workbook it was read from, where it was
+            "source": source_payload(p),
         })
     return out
 
@@ -257,4 +261,71 @@ def remove(pkg, data, actor):
     audit(_entity(owner), owner.id, "BOQ_PACKAGE_REMOVED", actor=actor,
           detail={"ref": _ref(owner), "boq": name, "lines": held,
                   "lines_were": did})
+    return None
+
+
+@transaction.atomic
+def move_bill(pkg, data, actor):
+    """Move one bill of a BOQ into another BOQ — a bill loaded under FOH
+    that belongs to MEP. `data["bill"]` is the id of the bill's first priced
+    line (`first_id` in the summary) and `data["into"]` the BOQ it goes to.
+    The headings that introduce the bill go with it, and it lands after the
+    bills already there. Returns an error or None."""
+    from .commercial import bill_groups, renumber
+    boq = pkg.boq
+    if (msg := _open(boq)):
+        return msg
+    into = find(boq, data.get("into"))
+    if into is None or into.pk == pkg.pk:
+        return "Say which BOQ the bill moves into."
+    try:
+        first = int(data.get("bill"))
+    except (TypeError, ValueError):
+        return "That bill is not in this BOQ."
+    rows = list(pkg.items.order_by("sort_order", "id"))
+    groups = bill_groups(rows)
+    where, name = {}, None
+    for n, (bill, lines) in enumerate(groups):
+        for it in lines:
+            where[it.id] = n
+        if lines[0].id == first:
+            name, target = bill, n
+    if name is None:
+        return "That bill is not in this BOQ."
+    moving, waiting = [], []         # headings go with the lines they head
+    for it in rows:
+        if it.is_heading:
+            waiting.append(it)
+            continue
+        if where[it.id] == target:
+            moving += waiting + [it]
+        waiting = []
+    # The bill keeps the number it was given — on a client's bill that is
+    # the client's number. Only where the BOQ it goes to already has a bill
+    # of that number does it take the next one, so one BOQ never shows two
+    # Bill No. 03.
+    from .tender_split import _BILL_NO, _renumber
+    new_name = name
+    if (m := _BILL_NO.match(name)):
+        there = {int(x.group(2)) for b, _ in bill_groups(
+            list(into.items.order_by("sort_order", "id")))
+            if (x := _BILL_NO.match(b))}
+        if int(m.group(2)) in there:
+            new_name = _renumber(name, max(there) + 1)
+    top = into.items.aggregate(m=Max("sort_order"))["m"] or 0
+    for n, it in enumerate(moving, 1):
+        change = {"package": into, "sort_order": top + n}
+        if new_name != name:
+            if (it.section or "").strip() == name:
+                change["section"] = new_name[:120]
+            if it.is_heading and (it.description or "").strip() == name:
+                change["description"] = new_name
+        BoqItem.objects.filter(pk=it.pk).update(**change)
+    renumber(boq)
+    owner = owner_of(boq)
+    audit(_entity(owner), owner.id, "BOQ_BILL_MOVED", actor=actor,
+          detail={"ref": _ref(owner), "bill": name[:120], "from": pkg.name,
+                  "to": into.name,
+                  **({"renamed": new_name[:120]} if new_name != name else {}),
+                  "lines": sum(1 for i in moving if not i.is_heading)})
     return None

@@ -302,6 +302,11 @@ function Money({ r, d }) {
     rows.push([`Less: accepted by the client${names(c.accepted_labels)}`,
                neg(c.accepted)]);
   }
+  if (Number(c.awarded)) {
+    // BOQs of that offer the client has since awarded on their own
+    rows.push(["Less: BOQs awarded since, now on their projects",
+               neg(c.awarded)]);
+  }
   if (Number(c.other)) {
     rows.push(["Other changes to the bill", Number(c.other) < 0
       ? neg(-Number(c.other)) : num(c.other)]);
@@ -345,6 +350,14 @@ function Money({ r, d }) {
             {num(c.achieved)}
             {!c.final && Number(c.offered) > 0
               ? `, ${num(possible)} if every option is taken` : ""}.</div>)}
+        {(r.by_boq || []).length > 0 && (
+          <div style={{ fontSize: 12, marginTop: 6 }}>
+            <span style={small}>Savings by BOQ: </span>
+            {r.by_boq.map((b, i) => (
+              <span key={b.boq} title={`Options ${b.options.join(", ")}`}>
+                {i > 0 && " · "}<strong>{b.boq}</strong> {num(b.saving)}
+              </span>))}
+          </div>)}
         {Number(c.other) !== 0 && (
           <div style={{ fontSize: 12, marginTop: 6, color: "#8a6d00" }}>
             The bill has moved by more than the options account for. Either
@@ -477,7 +490,8 @@ function Option({ o, r, d, can, busy, send, base, editing, onEdit }) {
         <strong style={{ fontFamily: "var(--font-mono)", fontSize: 13 }}>
           {o.label}</strong>
         <strong style={{ fontSize: 13.5 }}>{o.title}</strong>
-        <span style={small}>{o.kind_label}</span>
+        <span style={small}>{o.kind_label}
+          {(o.boqs || []).length > 0 ? ` · ${o.boqs.join(", ")}` : ""}</span>
         {live && (o.mode === "INCLUDED"
           ? <Chip tone="ok">Included in the price</Chip>
           : o.decision === "ACCEPTED" ? <Chip tone="ok">Accepted by the client</Chip>
@@ -514,6 +528,8 @@ function Option({ o, r, d, can, busy, send, base, editing, onEdit }) {
                   <td style={{ ...td, fontFamily: "var(--font-mono)",
                                whiteSpace: "nowrap" }}>{l.item_code || "—"}</td>
                   <td style={td}>{l.was.description}
+                    {l.boq && (o.boqs || []).length > 0 && (d.boqs || []).length > 1
+                      && <span style={small}> · {l.boq}</span>}
                     {l.now.description !== l.was.description && (
                       <div style={{ color: "var(--sp-navy)" }}>
                         → {l.now.description}</div>)}
@@ -698,14 +714,18 @@ function fromOption(o) {
 
 function Editor({ draft, setDraft, r, d, busy, send }) {
   const [find, setFind] = useState("");
+  const [inBoq, setInBoq] = useState("");     // "" = every BOQ of the bill
   const set = (k) => (e) => setDraft({ ...draft, [k]: e.target.value });
   const setLine = (i, k, v) => setDraft({ ...draft, lines: draft.lines.map(
     (l, n) => (n === i ? { ...l, [k]: v } : l)) });
   const chosen = new Set(draft.lines.map((l) => l.item_id));
+  const boqOf = Object.fromEntries((d.bill || []).map((b) => [b.id, b.boq]));
   const words = find.toLowerCase().split(/\s+/).filter(Boolean);
   const hits = words.length ? (d.bill || []).filter((b) => {
-    const text = `${b.item_code} ${b.description} ${b.section}`.toLowerCase();
-    return !chosen.has(b.id) && words.every((w) => text.includes(w));
+    const text = `${b.item_code} ${b.description} ${b.section} ${b.boq || ""}`
+      .toLowerCase();
+    return !chosen.has(b.id) && (!inBoq || b.boq === inBoq)
+      && words.every((w) => text.includes(w));
   }).slice(0, 8) : [];
   const split = d.split;
   const cell = (w) => ({ ...inputStyle, width: w, padding: "3px 6px",
@@ -824,7 +844,8 @@ function Editor({ draft, setDraft, r, d, busy, send }) {
                                  whiteSpace: "nowrap" }}>
                       {l.item_code || "—"}</td>
                     <td style={{ ...td, minWidth: 220 }}>
-                      <div style={small}>{l.was.description}</div>
+                      <div style={small}>{l.was.description}
+                        {boqOf[l.item_id] ? ` · ${boqOf[l.item_id]}` : ""}</div>
                       <input value={l.description} disabled={out}
                              placeholder="New description, where the item itself changes"
                              onChange={(e) => setLine(i, "description",
@@ -900,10 +921,21 @@ function Editor({ draft, setDraft, r, d, busy, send }) {
         </div>)}
 
       <div style={{ marginTop: 8, maxWidth: 620 }}>
-        <input value={find} onChange={(e) => setFind(e.target.value)}
-               placeholder="Find a bill line to change — item number or words of its description"
-               style={{ ...inputStyle, width: "100%",
-                        boxSizing: "border-box" }} />
+        <div style={{ display: "flex", gap: 6 }}>
+          {/* two BOQs can each have an item A.1 — say which is being looked in */}
+          {(d.boqs || []).length > 1 && (
+            <select value={inBoq} onChange={(e) => setInBoq(e.target.value)}
+                    aria-label="Which BOQ to look in"
+                    style={{ ...inputStyle, width: "auto",
+                             flex: "0 0 auto" }}>
+              <option value="">All BOQs</option>
+              {d.boqs.map((b) => <option key={b} value={b}>{b}</option>)}
+            </select>)}
+          <input value={find} onChange={(e) => setFind(e.target.value)}
+                 placeholder="Find a bill line to change — item number or words of its description"
+                 style={{ ...inputStyle, flex: "1 1 0", width: "auto",
+                          minWidth: 0, boxSizing: "border-box" }} />
+        </div>
         {hits.map((b) => (
           <div key={b.id} style={{ display: "flex", gap: 8, fontSize: 12.5,
                                    padding: "3px 2px", alignItems: "baseline",
@@ -911,7 +943,8 @@ function Editor({ draft, setDraft, r, d, busy, send }) {
             <span style={{ fontFamily: "var(--font-mono)", minWidth: 54 }}>
               {b.item_code || "—"}</span>
             <span style={{ flex: 1 }}>{b.description}
-              <span style={small}> · {qty(b.qty)} {b.unit} · {d.currency}{" "}
+              <span style={small}>{b.boq ? ` · ${b.boq}` : ""} ·{" "}
+                {qty(b.qty)} {b.unit} · {d.currency}{" "}
                 {num(b.amount)}</span></span>
             {b.taken_by && b.taken_by_id !== draft.id
               ? <span style={small}>under {b.taken_by}</span>

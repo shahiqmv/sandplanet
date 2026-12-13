@@ -254,9 +254,14 @@ export default function TendersPage({ me, sites, initialOpenId, onOpened }) {
                 <td style={td}>
                   <Chip tone={TONE[r.status] || "info"}>
                     {LABEL[r.status] || r.status}</Chip>
-                  {r.awarded_project && (
+                  {/* some BOQs awarded, the rest still with the client */}
+                  {r.part_awarded && (
+                    <> <Chip tone="ok">Part awarded</Chip></>)}
+                  {(r.awarded_projects?.length > 0 || r.awarded_project) && (
                     <div style={{ fontSize: 11, color: "var(--muted)" }}>
-                      {r.awarded_project}</div>)}
+                      {r.awarded_projects?.length > 0
+                        ? r.awarded_projects.join(", ")
+                        : r.awarded_project}</div>)}
                 </td>
               </tr>))}
             {rows && rows.length === 0 && (
@@ -605,6 +610,7 @@ function TenderDetail({ id, me, sites, onClose, onOpen }) {
                        fontFamily: "var(--font-mono)" }}>{t.ref}</h3>
           <Chip tone={TONE[t.status] || "info"}>
             {LABEL[t.status] || t.status}</Chip>
+          {t.part_awarded && <Chip tone="ok">Part awarded</Chip>}
           {t.assigned_to && (
             <span style={{ fontSize: 12.5, color: "var(--muted)" }}>
               with {t.assigned_to}</span>)}
@@ -618,7 +624,8 @@ function TenderDetail({ id, me, sites, onClose, onOpen }) {
                 label: "Edit details",
                 hint: "Title, client, contact, scope, dates and site",
                 onClick: () => setEditing(true) }] : []),
-              ...(can && ["DRAFT", "ISSUED"].includes(t.status) ? [{
+              ...(can && ["DRAFT", "ISSUED"].includes(t.status)
+                  && !t.part_awarded ? [{
                 label: "Split into separate offers",
                 hint: "For a client who wants separate quotations",
                 onClick: () => setSplitting(true) }] : []),
@@ -626,17 +633,21 @@ function TenderDetail({ id, me, sites, onClose, onOpen }) {
                 label: "Withdraw this tender…", danger: true,
                 hint: "Closes it — when we are not going to offer",
                 onClick: () => setWithdrawing(true) }] : []),
-              ...(!live && ["WITHDRAWN", "LOST", "REPLACED"]
-                .includes(t.status) && DETAIL_ROLES.includes(me.role) ? [{
+              ...(!live && (["WITHDRAWN", "LOST", "REPLACED"]
+                .includes(t.status) || t.rest_not_awarded)
+                && DETAIL_ROLES.includes(me.role) ? [{
                 label: "Reopen this tender…",
-                hint: "Take back an outcome recorded by mistake",
+                hint: t.rest_not_awarded
+                  ? "The BOQs not awarded go back to being with the client"
+                  : "Take back an outcome recorded by mistake",
                 onClick: () => setReopening(true) }] : []),
             ]} />
             <ShareMenu
               docRef={t.ref}
               pdfHref={current
                 ? `/api/v1/tenders/${t.id}/submission.pdf` : null}
-              pdfLabel={`${t.pack_cleared ? "Submission pack"
+              pdfLabel={`${t.part_awarded && current?.issued
+                ? "Pack as issued" : t.pack_cleared ? "Submission pack"
                 : "Draft pack"} (PDF)`}
               extra={live && current ? [{
                 label: "Approval summary (image)",
@@ -761,7 +772,7 @@ function TenderDetail({ id, me, sites, onClose, onOpen }) {
                 <b>{money(t.snapshot.bill_total, "MVR")}</b>{" "}
                 ({money(t.snapshot.bill_total_usd, "USD")}).</> : "."}
             </p>)}
-          <BoqPanel base={`/tenders/${t.id}`} me={me} />
+          <BoqPanel base={`/tenders/${t.id}`} me={me} onChanged={load} />
         </div>)}
       {tab === "check" && (
         <div style={{ ...card, marginTop: 12 }}>
@@ -824,8 +835,10 @@ function Reopen({ t, busy, act, onClose }) {
     <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10,
                   alignItems: "center", fontSize: 13 }}>
       <span>It goes back to where it stood and the{" "}
-        {t.status === "LOST" ? "loss" : t.status === "REPLACED"
+        {t.status === "AWARDED" ? "answer on the BOQs not awarded"
+          : t.status === "LOST" ? "loss" : t.status === "REPLACED"
           ? "split" : "withdrawal"} is cleared.
+        {t.status === "AWARDED" && " The awards already made stand."}
         {t.status === "REPLACED" && " The offers split out of it stay as "
           + "they are — withdraw any that are not wanted."}</span>
       <input autoFocus value={why} onChange={(e) => setWhy(e.target.value)}
@@ -856,6 +869,7 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
   return (
     <>
       <Snapshot t={t} can={can} act={act} busy={busy} />
+      <Awards t={t} />
 
       <h4 style={{ margin: "12px 0 4px", fontSize: 13.5,
                    color: "var(--sp-navy)" }}>Revisions</h4>
@@ -893,9 +907,14 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
       <p style={{ margin: "10px 0 0" }}>
         <a href={`/api/v1/tenders/${t.id}/submission.pdf`} target="_blank"
            rel="noreferrer" style={{ fontSize: 13 }}>
-          ⬇ {t.pack_cleared ? "Submission pack" : "Draft pack"}{" "}
+          ⬇ {t.part_awarded && current?.issued ? "Pack as issued"
+            : t.pack_cleared ? "Submission pack" : "Draft pack"}{" "}
           ({current?.rev_label || "R0"}) — covering letter,
           summary{t.submit_our_format ? " and bill" : ""}</a>
+        {t.part_awarded && current?.issued && (
+          <span style={{ fontSize: 12, color: "var(--muted)", marginLeft: 8 }}>
+            The whole offer as the client was sent it — the BOQs since
+            awarded have left the bill here.</span>)}
         {!t.pack_cleared && (
           <span style={{ fontSize: 12, color: "var(--muted)", marginLeft: 8 }}>
             Marked "Draft — not cleared for issue" on every page until a
@@ -954,13 +973,23 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
                 Start a new revision</Btn>
             </div>)}
           {can && t.status === "ISSUED" && (
-            <Outcome t={t} busy={busy} act={act} refText={refText}
-                     setRef={setRef} note={note} setNote={setNote} />)}
+            (t.award_boqs || []).length > 0
+              ? <AwardByBoq t={t} busy={busy} act={act} />
+              : <Outcome t={t} busy={busy} act={act} refText={refText}
+                         setRef={setRef} note={note} setNote={setNote} />)}
         </div>)}
 
       {!live && (
         <p style={{ marginTop: 14, fontSize: 13 }}>
-          {t.status === "AWARDED"
+          {t.status === "AWARDED" && (t.awards || []).length > 1
+            ? `Awarded in ${t.awards.length} parts, ${money(
+                t.value_awarded, t.currency)} in all — see the awards above.`
+            : t.status === "AWARDED" && t.rest_not_awarded
+            ? `Awarded in part at ${money(t.value_awarded, t.currency)}. `
+              + `The rest was not awarded${t.lost_to
+                ? ` — it went to ${t.lost_to}` : ""}${t.lost_reason
+                ? ` (${t.lost_reason})` : ""}.`
+            : t.status === "AWARDED"
             ? `Awarded ${day(t.outcome_date)}${t.outcome_ref
                 ? ` under ${t.outcome_ref}` : ""} at ${money(
                 t.value_awarded, t.currency)}${t.awarded_project
@@ -1288,6 +1317,216 @@ function BackCost({ act, busy, left }) {
              onClick={() => act("back-cost", { markup_percent: m, labour_markup_percent: lm })}>
           Work out the costs</Btn>
       </div>
+    </div>
+  );
+}
+
+/* The awards made out of this offer (owner 2026-12-13). An offer of several
+ * BOQs is awarded "packagewise like FOH or BOH or MEP or all together", so
+ * it can be behind several projects: each award is listed with the BOQs it
+ * took, the letter it came under and the project it made. Shown once there
+ * is more to say than the one line an award of everything always had. */
+function Awards({ t }) {
+  const rows = t.awards || [];
+  const left = t.award_boqs || [];
+  if (!rows.length || (rows.length === 1 && rows[0].whole
+                       && !rows[0].boqs.length)) return null;
+  const cur = t.currency;
+  const n = { ...td, textAlign: "right", fontVariantNumeric: "tabular-nums",
+              whiteSpace: "nowrap" };
+  return (
+    <div style={{ marginTop: 12 }}>
+      <h4 style={{ margin: "0 0 4px", fontSize: 13.5,
+                   color: "var(--sp-navy)" }}>Awards</h4>
+      <table style={{ width: "100%", borderCollapse: "collapse",
+                      fontSize: 13 }}>
+        <thead><tr>
+          <th style={th}>Awarded</th><th style={th}>BOQs</th>
+          <th style={th}>Their reference</th>
+          <th style={{ ...th, textAlign: "right" }}>Offered at</th>
+          <th style={{ ...th, textAlign: "right" }}>Awarded at</th>
+          <th style={th}>Project</th>
+        </tr></thead>
+        <tbody>
+          {rows.map((a) => (
+            <tr key={a.id}>
+              <td style={{ ...td, whiteSpace: "nowrap" }}>
+                {day(a.award_date)}
+                <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                  {a.rev_label}{a.by ? ` · ${a.by}` : ""}</div></td>
+              <td style={{ ...td, fontWeight: 600 }}>
+                {a.boqs.length ? a.boqs.join(", ") : "The whole offer"}</td>
+              <td style={td}>{a.loa_ref || "—"}</td>
+              <td style={n}>{money(a.offered, cur)}
+                {Number(a.discount_share) > 0 && (
+                  <div style={{ fontSize: 11, color: "var(--muted)" }}
+                       title="Its share, by value, of the discount on the whole offer — taken off what is left on this tender">
+                    discount share {money(a.discount_share, cur)}</div>)}</td>
+              <td style={{ ...n, fontWeight: 600 }}>
+                {money(a.value_awarded, cur)}</td>
+              <td style={td}>
+                <span style={{ fontFamily: "var(--font-mono)" }}>
+                  {a.project}</span>
+                <div style={{ fontSize: 11, color: "var(--muted)" }}>
+                  {a.project_title}</div></td>
+            </tr>))}
+          {left.length > 0 && (
+            <tr>
+              <td style={{ ...td, color: "var(--muted)" }}>
+                {t.rest_not_awarded ? "Not awarded" : "With the client"}</td>
+              <td style={td}>{left.map((b) => b.name).join(", ")}</td>
+              <td style={td} />
+              <td style={n}>{money(t.award_boqs_total, cur)}</td>
+              <td style={n}>—</td>
+              <td style={td} />
+            </tr>)}
+        </tbody>
+      </table>
+    </div>);
+}
+
+/* Recording what the client decided on an offer of several BOQs. The client
+ * awards FOH, BOH or MEP on their own, or all together (owner 2026-12-13):
+ * tick the BOQs this letter of award covers. They make ONE project, and its
+ * bill is their lines; the rest stays here until it is awarded too, or is
+ * recorded as not awarded. Every BOQ is ticked to start with, because an
+ * award of the whole offer is still the usual one. */
+function AwardByBoq({ t, busy, act }) {
+  const boqs = t.award_boqs || [];
+  const part = (t.awards || []).length > 0;
+  const [picked, setPicked] = useState(() => boqs.map((b) => b.id));
+  const [code, setCode] = useState("");
+  const [title, setTitle] = useState("");
+  const [loa, setLoa] = useState("");
+  const [on, setOn] = useState("");
+  const [value, setValue] = useState("");
+  const [why, setWhy] = useState("");
+  const [losing, setLosing] = useState(false);
+  const ids = boqs.map((b) => b.id).join(",");
+  // the list changes after each award: start again from what is left
+  useEffect(() => { setPicked(boqs.map((b) => b.id)); setCode("");
+                    setTitle(""); setLoa(""); setOn(""); setValue(""); },
+            [ids]);   // eslint-disable-line react-hooks/exhaustive-deps
+  const chosen = boqs.filter((b) => picked.includes(b.id));
+  const all = chosen.length === boqs.length;
+  const sum = chosen.reduce((a, b) => a + Number(b.amount || 0), 0);
+  const names = chosen.map((b) => b.name);
+  const said = names.length > 1
+    ? `${names.slice(0, -1).join(", ")} and ${names.slice(-1)}` : names[0];
+  const autoTitle = (all && !part) ? t.title : `${t.title} — ${said || ""}`;
+  const toggle = (id) => setPicked((p) => (p.includes(id)
+    ? p.filter((x) => x !== id) : [...p, id]));
+  const empty = chosen.find((b) => !b.lines);
+  return (
+    <div style={{ border: "1px solid var(--sp-border, #d8e1e8)",
+                  borderRadius: 8, padding: 12 }}>
+      <div style={{ fontWeight: 700, fontSize: 13.5,
+                    color: "var(--sp-navy)" }}>
+        {part ? "What the client decided on the rest"
+          : "What the client decided"}</div>
+      <p style={{ fontSize: 12.5, color: "var(--muted)", margin: "3px 0 8px" }}>
+        Tick the BOQs this award covers. They become one project with its
+        own contract sum and claims; any BOQ left unticked stays on this
+        tender, still with the client.</p>
+      <table style={{ borderCollapse: "collapse", fontSize: 13 }}>
+        <tbody>
+          {boqs.map((b) => (
+            <tr key={b.id}>
+              <td style={{ padding: "3px 10px 3px 0" }}>
+                <label style={{ display: "flex", gap: 7, alignItems: "center",
+                                cursor: "pointer", fontWeight: 600 }}>
+                  <input type="checkbox" checked={picked.includes(b.id)}
+                         disabled={busy} onChange={() => toggle(b.id)} />
+                  {b.name}</label></td>
+              <td style={{ padding: "3px 10px", color: "var(--muted)",
+                           fontSize: 12 }}>
+                {b.lines ? `${b.bills} bill${b.bills === 1 ? "" : "s"} · ${b.lines} lines`
+                  : "nothing priced in it"}</td>
+              <td style={{ padding: "3px 0 3px 10px", textAlign: "right",
+                           fontVariantNumeric: "tabular-nums" }}>
+                {b.lines ? money(b.amount, t.currency) : "—"}</td>
+            </tr>))}
+          <tr style={{ borderTop: "1px solid var(--sp-border, #d8e1e8)" }}>
+            <td style={{ padding: "4px 10px 3px 0", fontSize: 12.5 }}>
+              {chosen.length ? (all ? "All of them" : `${chosen.length} of ${boqs.length}`)
+                : "None ticked"}</td>
+            <td />
+            <td style={{ padding: "4px 0 3px 10px", textAlign: "right",
+                         fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+              {money(sum, t.currency)}</td>
+          </tr>
+        </tbody>
+      </table>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10,
+                    alignItems: "flex-end" }}>
+        <label style={{ fontSize: 11.5, color: "var(--muted)" }}>
+          New project code<br />
+          <input value={code} onChange={(e) => setCode(e.target.value)}
+                 maxLength={12} placeholder="e.g. SFR FOH"
+                 style={{ ...inputStyle, width: 130 }} /></label>
+        <label style={{ fontSize: 11.5, color: "var(--muted)",
+                        flex: "1 1 240px" }}>
+          Project title<br />
+          <input value={title} onChange={(e) => setTitle(e.target.value)}
+                 placeholder={autoTitle}
+                 style={{ ...inputStyle, width: "100%" }} /></label>
+        <label style={{ fontSize: 11.5, color: "var(--muted)" }}>
+          Their reference (LOA no.)<br />
+          <input value={loa} onChange={(e) => setLoa(e.target.value)}
+                 style={{ ...inputStyle, width: 160 }} /></label>
+        <label style={{ fontSize: 11.5, color: "var(--muted)" }}>
+          Date of award<br />
+          <input type="date" value={on} onChange={(e) => setOn(e.target.value)}
+                 style={{ ...inputStyle, width: 140 }} /></label>
+        <label style={{ fontSize: 11.5, color: "var(--muted)" }}>
+          Sum awarded ({t.currency})<br />
+          <input value={value} onChange={(e) => setValue(e.target.value)}
+                 inputMode="decimal"
+                 placeholder={sum ? sum.toFixed(2) : "as offered"}
+                 title="Leave empty where it is awarded at the sum offered"
+                 style={{ ...inputStyle, width: 140, textAlign: "right" }} />
+        </label>
+      </div>
+      {Number(t.discount_amount) > 0 && !all && chosen.length > 0 && (
+        <p style={{ fontSize: 12, color: "#7a5b12", margin: "6px 0 0" }}>
+          The offer carries a discount of {money(t.discount_amount, t.currency)}{" "}
+          on the whole. This award takes its share of it by value, and the
+          rest stays with what is left here. Enter the sum on the letter of
+          award if it differs from the sum offered.</p>)}
+      {empty && !all && (
+        <p style={{ fontSize: 12, color: "#c0392b", margin: "6px 0 0" }}>
+          {empty.name} has nothing priced in it — untick it.</p>)}
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10,
+                    alignItems: "center" }}>
+        <Btn disabled={busy || !code.trim() || !chosen.length
+                       || (!!empty && !all)}
+             onClick={() => act("awarded", {
+               packages: all ? [] : picked, project_code: code.trim(),
+               project_title: title.trim(), outcome_ref: loa.trim(),
+               ...(on ? { outcome_date: on } : {}),
+               ...(value.trim() ? { value_awarded: value.trim() } : {}) })}>
+          {all ? (part ? "Award the rest" : "Award all together")
+            : `Award ${said || "…"}`}</Btn>
+        {!all && chosen.length > 0 && (
+          <span style={{ fontSize: 12, color: "var(--muted)" }}>
+            {boqs.filter((b) => !picked.includes(b.id)).map((b) => b.name)
+              .join(", ")} will stay on this tender.</span>)}
+        <span style={{ marginLeft: "auto" }}>
+          <Btn variant="secondary" disabled={busy}
+               onClick={() => setLosing((v) => !v)}>
+            {part ? "The rest was not awarded…" : "Lost…"}</Btn></span>
+      </div>
+      {losing && (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap",
+                      marginTop: 8, alignItems: "center" }}>
+          <input autoFocus value={why} onChange={(e) => setWhy(e.target.value)}
+                 placeholder={part ? "Why was the rest not awarded?" : "Why lost?"}
+                 style={{ ...inputStyle, flex: "1 1 240px" }} />
+          <Btn variant="secondary" disabled={busy}
+               onClick={() => act("lost", { lost_reason: why })}>
+            {part ? "Close the tender — the rest was not awarded"
+              : "Record as lost"}</Btn>
+        </div>)}
     </div>
   );
 }

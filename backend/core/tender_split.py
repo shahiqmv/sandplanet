@@ -50,6 +50,7 @@ def _bills(boq):
     # dialog says which BOQ each is in (`label`).
     part = dict(boq.packages.values_list("id", "name"))
     out = [{"no": no, "name": name, "rows": [], "lines": len(lines),
+            "package": lines[0].package_id,
             "label": (f"{part[lines[0].package_id]} — {name}"
                       if lines[0].package_id in part else name),
             "amount": sum((i.amount or ZERO for i in lines), ZERO)}
@@ -73,6 +74,10 @@ def blocked(t):
             return ("This offer is with an approver. Send it back to "
                     "pricing first, then split it.")
         return "This tender is closed."
+    if t.awards.exists():
+        return ("Part of this offer has been awarded. What is left is "
+                "awarded, re-priced as a further revision or recorded as "
+                "lost — it is not split.")
     boq = svc.boq_for(t)
     if boq is None or not boq.items.filter(is_heading=False).exists():
         return "There is no bill on this tender to split."
@@ -91,14 +96,23 @@ def plan(t):
     reason = blocked(t)
     boq = svc.boq_for(t)
     rev = t.document.current_revision
+    bills = [] if boq is None else _bills(boq)
+    # A bill divided into several BOQs (FOH, BOH, MEP): the bills of each,
+    # so the dialog can offer "one offer per BOQ" in one step.
+    boqs = []
+    if boq is not None:
+        for p in boq.packages.all():
+            nos = [b["no"] for b in bills if b["package"] == p.id]
+            if nos:
+                boqs.append({"name": p.name, "bills": nos})
     return {
+        "boqs": boqs if len(boqs) > 1 else [],
         "ref": t.document.ref, "title": t.title,
         "rev_label": rev.rev_label if rev else "",
         "currency": boq.currency if boq is not None else t.currency,
         "blocked": reason, "max_offers": MAX_OFFERS,
-        "bills": ([] if boq is None else
-                  [{"no": b["no"], "name": b["label"], "lines": b["lines"],
-                    "amount": b["amount"]} for b in _bills(boq)]),
+        "bills": [{"no": b["no"], "name": b["label"], "lines": b["lines"],
+                   "amount": b["amount"]} for b in bills],
         "has_discount": bool(t.discount_amount),
         "provisional_items": t.provisional_items.count(),
     }

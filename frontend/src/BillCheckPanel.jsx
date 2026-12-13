@@ -49,6 +49,7 @@ export default function BillCheckPanel({ tenderId, onQueried, onGoVe }) {
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState("points");
+  const [boq, setBoq] = useState("");          // "" = every BOQ
 
   const load = () => api(`/tenders/${tenderId}/bill-check`).then(setD)
     .catch((e) => setErr(e.message));
@@ -85,7 +86,12 @@ export default function BillCheckPanel({ tenderId, onQueried, onGoVe }) {
       </p>);
   }
 
-  const flags = d.flags || [];
+  // A bill divided into several BOQs (FOH, BOH, MEP): the whole check can
+  // be read one BOQ at a time — its points, its alternatives and where its
+  // money is (owner 2026-12-13). The check itself still reads one bill.
+  const boqs = d.money?.boqs || [];
+  const inBoq = (names) => !boq || (names || []).includes(boq);
+  const flags = (d.flags || []).filter((f) => inBoq(f.boqs));
   const points = flags.filter((f) => f.source !== "ALT");
   const alts = flags.filter((f) => f.source === "ALT");
   const openPoints = points.filter((f) => f.status === "OPEN").length;
@@ -105,6 +111,15 @@ export default function BillCheckPanel({ tenderId, onQueried, onGoVe }) {
                   onClick={() => setView(k)}>
             {label}{n != null ? ` · ${n}` : ""}</button>))}
       </div>
+      {boqs.length > 1 && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap",
+                      alignItems: "center", fontSize: 12.5 }}>
+          <span style={{ color: "var(--muted)" }}>Show</span>
+          {[["", "All BOQs"], ...boqs.map((b) => [b.name, b.name])]
+            .map(([k, label]) => (
+              <button key={k || "all"} style={boq === k ? tabOn : tabOff}
+                      onClick={() => setBoq(k)}>{label}</button>))}
+        </div>)}
       {err && <div style={{ color: "#c0392b", fontSize: 12.5 }}>{err}</div>}
       {!d.exists && d.bill_moved_to && (
         <p style={{ fontSize: 12.5, color: "var(--muted)", margin: 0 }}>
@@ -119,7 +134,7 @@ export default function BillCheckPanel({ tenderId, onQueried, onGoVe }) {
         <Alternatives d={d} flags={alts} busy={busy} post={post}
                       suggest={suggest} onGoVe={onGoVe} />)}
       {view === "money" && d.exists && (
-        <Money d={d} busy={busy} suggest={suggest} />)}
+        <Money d={d} boq={boq} busy={busy} suggest={suggest} />)}
     </div>
   );
 }
@@ -256,6 +271,7 @@ function Flag({ f, ccy, can, busy, post, onQueried }) {
         <Chip tone={EFFECT_TONE[f.effect] || "info"}>{f.effect_label}</Chip>
         <strong style={{ fontSize: 13 }}>{f.title}</strong>
         <span style={small}>
+          {(f.boqs || []).length > 0 ? `${f.boqs.join(", ")} · ` : ""}
           {KIND[f.kind] || f.kind} ·{" "}
           {f.source === "RULE" ? "found by rule" : "from the reading"}</span>
       </Head>
@@ -516,6 +532,7 @@ function AltLine({ f, ccy, can, busy, post, suggest, onGoVe, running }) {
           {line.item_code || "—"}</span>
         <strong style={{ fontSize: 13 }}>{f.title}</strong>
         <span style={small}>
+          {(f.boqs || []).length > 0 ? `${f.boqs.join(", ")} · ` : ""}
           {alts.length} alternative{alts.length === 1 ? "" : "s"} ·{" "}
           {nPriced ? `${nPriced} with a price on record` : "each needs a quote"}
         </span>
@@ -629,16 +646,41 @@ function Evidence({ x }) {
 
 /* ---- where the money is --------------------------------------------------- */
 
-function Money({ d, busy, suggest }) {
+function Money({ d, boq, busy, suggest }) {
   const ccy = d.money.currency;
   const can = d.can_decide
     && d.alternatives?.check?.status !== "RUNNING";
+  const boqs = d.money.boqs || [];
+  const top = d.money.top.filter((r) => !boq || r.boq === boq);
+  const bills = d.money.bills.filter((b) => !boq || b.boq === boq);
   return (
     <section>
       <p style={note}>
         {d.money.top.length} of {d.money.priced_lines} priced lines carry{" "}
         {d.money.top_share}% of the bill ({ccy} {num(d.money.total)}). A
-        saving worth offering is found here first.</p>
+        saving worth offering is found here first.
+        {boq ? ` Showing the ${top.length} of them in ${boq}.` : ""}</p>
+      {boqs.length > 1 && (
+        <table style={{ borderCollapse: "collapse", fontSize: 12.5,
+                        margin: "0 0 10px" }}>
+          <tbody>
+            {boqs.map((b) => (
+              <tr key={b.name} style={{ fontWeight: boq === b.name ? 700 : 400 }}>
+                <td style={td}>{b.name}</td>
+                <td style={{ ...right, color: "var(--muted)" }}>
+                  {b.lines} lines</td>
+                <td style={right}>{ccy} {num(b.amount)}</td>
+                <td style={right}>{b.share}%</td>
+                <td style={{ ...td, width: 180 }}>
+                  <div style={{ height: 8, borderRadius: 4,
+                                background: "var(--sky-soft)" }}>
+                    <div style={{ height: 8, borderRadius: 4,
+                                  width: `${Math.min(b.share, 100)}%`,
+                                  background: "var(--sp-navy)" }} />
+                  </div></td>
+              </tr>))}
+          </tbody>
+        </table>)}
       <div style={{ overflowX: "auto" }}>
         <table style={{ width: "100%", borderCollapse: "collapse",
                         fontSize: 12.5 }}>
@@ -653,14 +695,14 @@ function Money({ d, busy, suggest }) {
             {can && <th style={th} />}
           </tr></thead>
           <tbody>
-            {d.money.top.map((r) => (
+            {top.map((r) => (
               <tr key={r.id}>
                 <td style={{ ...td, fontFamily: "var(--font-mono)",
                              whiteSpace: "nowrap" }}>
                   {r.item_code || "—"}</td>
                 <td style={td}>{r.description}
                   <div style={{ fontSize: 11, color: "var(--muted)" }}>
-                    {r.section}</div></td>
+                    {r.boq ? `${r.boq} · ` : ""}{r.section}</div></td>
                 <td style={right}>{qty(r.qty)} {r.unit}</td>
                 <td style={right}>{num(r.rate)}</td>
                 <td style={{ ...right, fontWeight: 600 }}>{num(r.amount)}</td>
@@ -683,11 +725,11 @@ function Money({ d, busy, suggest }) {
       </div>
       <details style={{ marginTop: 10, fontSize: 12.5 }}>
         <summary style={{ cursor: "pointer", color: "var(--sp-navy)" }}>
-          By bill ({d.money.bills.length})</summary>
+          By bill ({bills.length})</summary>
         <table style={{ borderCollapse: "collapse", fontSize: 12.5,
                         marginTop: 6 }}>
           <tbody>
-            {d.money.bills.map((b) => (
+            {bills.map((b) => (
               <tr key={b.no}>
                 <td style={td}>{b.name}</td>
                 <td style={right}>{ccy} {num(b.amount)}</td>

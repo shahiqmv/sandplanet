@@ -4293,6 +4293,58 @@ class TenderProvisionalItem(models.Model):
         return f"{self.label} — {self.amount}"
 
 
+class TenderAward(models.Model):
+    """One award the client made out of an offer.
+
+    An offer of several BOQs — FOH, BOH, MEP — is not always awarded in one
+    piece: "client award packagewise like FOH or BOH or MEP or all together"
+    (owner 2026-12-13). Each award makes a project of the BOQs it names and
+    takes their lines to that project's bill; what is left stays on the
+    tender, still with the client, until it is awarded too or said to be
+    lost. So a tender can be behind several projects, and this is the record
+    of each: which BOQs, on which revision, under which letter, at what sum.
+
+    `whole` — the award took everything still on the tender (the only kind
+    there was before, and the one that closes it). `offered` is what the
+    awarded BOQs came to on the offer, in the offer's currency; the
+    `*_share` figures are their part of the offer's lump-sum discount and
+    provisional sums, which leave the tender with them so the remainder does
+    not carry a discount already given. They are put back when the last of
+    the same revision is awarded, so the closed tender reads as the whole
+    offer it was."""
+
+    tender = models.ForeignKey(Tender, on_delete=models.CASCADE,
+                               related_name="awards")
+    project = models.ForeignKey("Project", on_delete=models.PROTECT,
+                                related_name="tender_awards")
+    revision = models.ForeignKey(DocumentRevision, on_delete=models.SET_NULL,
+                                 null=True, blank=True, related_name="+")
+    whole = models.BooleanField(default=False)
+    # [{"name", "bills", "lines", "offered"}] — as they stood when awarded
+    boqs = models.JSONField(default=list, blank=True)
+    offered = models.DecimalField(max_digits=14, decimal_places=2,
+                                  null=True, blank=True)
+    discount_share = models.DecimalField(max_digits=14, decimal_places=2,
+                                         null=True, blank=True)
+    provisional_share = models.DecimalField(max_digits=14, decimal_places=2,
+                                            null=True, blank=True)
+    # the same, allowance by allowance: [{"id", "label", "share"}]
+    provisional_shares = models.JSONField(default=list, blank=True)
+    value_awarded = models.DecimalField(max_digits=14, decimal_places=2,
+                                        null=True, blank=True)
+    award_date = models.DateField(null=True, blank=True)
+    loa_ref = models.CharField(max_length=60, blank=True)
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.tender_id} → {self.project_id}"
+
+
 class TenderEvent(models.Model):
     """A site visit or a tender meeting, scheduled and then written up.
 
@@ -4919,6 +4971,22 @@ class BoqPackage(models.Model):
     created_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
                                    blank=True, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)
+    # Where its lines came from, when the BOQ is the client's own workbook
+    # priced in Excel and read as it stands (owner 2026-12-13): the file as
+    # last read — kept with the tender's documents, because that file is
+    # what goes to the client — the title the workbook gives the bill, and
+    # how the reading compared with the workbook's own totals. Empty on a
+    # BOQ typed or captured in Planet.
+    source_attachment = models.ForeignKey(
+        "Attachment", on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="boq_packages")
+    source_name = models.CharField(max_length=255, blank=True)
+    source_title = models.CharField(max_length=255, blank=True)
+    source_read_at = models.DateTimeField(null=True, blank=True)
+    source_read_by = models.ForeignKey(User, on_delete=models.SET_NULL,
+                                       null=True, blank=True,
+                                       related_name="+")
+    source_check = models.JSONField(default=dict, blank=True)
 
     class Meta:
         ordering = ["sort_order", "id"]

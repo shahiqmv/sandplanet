@@ -127,6 +127,14 @@ export default function TenderSplit({ t, onClose, onDone, onOpenTender }) {
       ([, v]) => v === SHARED || v < n)));
     setCount(n);
   }
+  function perBoq() {
+    const to = {}, named = {};
+    plan.boqs.forEach((b, i) => {
+      for (const no of b.bills) to[no] = i;
+      named[i] = `${t.title} — ${b.name}`;
+    });
+    setCount(plan.boqs.length); setWhere(to); setTitles(named);
+  }
   async function go() {
     if (!window.confirm(
       `Split ${t.ref} into ${count} separate offers?\n\n`
@@ -150,6 +158,22 @@ export default function TenderSplit({ t, onClose, onDone, onOpenTender }) {
       goes to one offer, or is shared between them. Every new offer is a
       tender of its own — priced, approved and awarded on its own.
     </p>
+    {/* A bill divided into several BOQs (FOH, BOH, MEP): the usual split is
+        one quotation for each, so it is one step (owner 2026-12-13). The
+        client may still award BOQs separately without any split — this is
+        for when they want separate quotations to begin with. */}
+    {(plan.boqs || []).length > 1 && (
+      <div style={{ display: "flex", gap: 10, alignItems: "center",
+                    flexWrap: "wrap", margin: "0 0 10px", padding: "7px 10px",
+                    background: "#f3f7fa", borderRadius: 6, fontSize: 12.5 }}>
+        <span>This offer has {plan.boqs.length} BOQs:{" "}
+          {plan.boqs.map((b) => b.name).join(", ")}.</span>
+        {plan.boqs.length <= plan.max_offers
+          ? <Btn variant="secondary" disabled={busy} onClick={perBoq}>
+              One offer per BOQ</Btn>
+          : <span style={{ color: "var(--muted)" }}>
+              A split makes at most {plan.max_offers} offers.</span>}
+      </div>)}
 
     <table style={{ width: "100%", borderCollapse: "collapse" }}>
       <thead><tr>
