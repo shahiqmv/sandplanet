@@ -61,16 +61,22 @@ class BoqItemSerializer(serializers.ModelSerializer):
                   "labour_markup_percent", "cost_amount", "has_working",
                   "is_heading", "is_discount", "amount", "amount_supply",
                   "amount_install", "price_note", "price_note_label",
-                  "ve_note"]
+                  "ve_note", "package"]
 
 
-def _boq_payload(project):
+def _boq_payload(project, package=None):
+    """The bill, for the screen. On a tender whose bill is divided into
+    several BOQs the lines sent are those of `package` only — a resort's
+    bills run to thousands of lines and a QS works in one BOQ at a time —
+    while `packages` always carries every BOQ's summary and the totals are
+    always the whole bill's."""
     boq = getattr(project, "boq", None)
     if boq is None:
         return {"exists": False, "currency": "USD", "is_locked": False,
                 "split_rates": False, "mode": "CONVENTIONAL", "total": 0,
                 "total_supply": 0, "total_install": 0, "contract_value": 0,
-                "items": [], "bills": [], "categories": []}
+                "items": [], "bills": [], "categories": [], "packages": [],
+                "package": None}
     # One items fetch for all three totals (the model properties each re-query
     # and iterate — 4 full scans of a 1,500-line BOQ made this endpoint slow,
     # 2026-08-11). Unit mode skips the flat list entirely: the screen reads
@@ -91,11 +97,22 @@ def _boq_payload(project):
                                 Decimal("0")),
             "total_install": sum((i.amount_install for i in items),
                                  Decimal("0")),
-            "items": BoqItemSerializer(items, many=True).data,
             **commercial.cost_summary(items),
-            # the bills and their totals, for the summary above the lines
-            "bills": commercial.bill_summary(items),
             "categories": []}
+    from . import boq_packages
+    from .models import Tender
+    data["packages"] = boq_packages.summary(boq, items)
+    data["package"] = None
+    shown = items
+    if data["packages"] and isinstance(project, Tender):
+        if package is not None and package.boq_id == boq.id:
+            data["package"] = package.id
+            shown = [i for i in items if i.package_id == package.id]
+        else:
+            shown = []
+    data["items"] = BoqItemSerializer(shown, many=True).data
+    # the bills and their totals, for the summary above the lines
+    data["bills"] = commercial.bill_summary(shown)
     # conventional contract value = the items total; unit mode overrides below
     data["contract_value"] = data["total"]
     if is_unit:
@@ -424,7 +441,7 @@ def boq_import_commit(request, pk):
         return Response({"detail": msg}, status=400)
     # The payload comes from whoever owns the draft — `_boq_payload` reads
     # `.boq` off either.
-    return Response(_boq_payload(imp.owner))
+    return Response(_boq_payload(imp.owner, imp.package))
 
 
 # ---- Variations (VOs) ---------------------------------------------------

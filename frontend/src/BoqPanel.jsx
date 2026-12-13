@@ -66,15 +66,25 @@ export default function BoqPanel({ projectId, project, me, base }) {
   const captureRef = useRef(null);
   const unitRef = useRef(null);
   const canEdit = EDIT_ROLES.includes(me.role);
+  // A tender's bill may be divided into several BOQs — FOH, BOH, MEP —
+  // each with its own bills and summary under a grand summary (owner
+  // 2026-12-13). The server says which one its lines are (`boq.package`);
+  // none open is the grand summary.
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState(false);
+  const pkgId = boq?.package || null;
+  const q = pkgId ? `?package=${pkgId}` : "";
 
-  function load() {
+  function load(id = pkgId) {
     setError(null);
-    api(`${root}/boq`).then(setBoq)
+    const at = id ? `?package=${id}` : "";
+    api(`${root}/boq${at}`).then(setBoq)
       .catch((e) => setError(e.message));
-    api(`${root}/boq/capture/draft`).then(setPending)
+    api(`${root}/boq/capture/draft${at}`).then(setPending)
       .catch(() => {});
   }
-  useEffect(load, [root]); // eslint-disable-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { setBoq(null); load(null); }, [root]);
 
   // The model reads the bill in the background (a large one takes minutes,
   // longer than a web request may live — QS 2026-11-15). While the import is
@@ -85,14 +95,14 @@ export default function BoqPanel({ projectId, project, me, base }) {
     if (!reading) return undefined;
     const t = setInterval(async () => {
       try {
-        const d = await api(`${root}/boq/capture/draft`);
+        const d = await api(`${root}/boq/capture/draft${q}`);
         setPending(d);
         if (d?.status === "DRAFT") setDraft(d);
         if (d?.status === "FAILED") setError(d.error || "The bill could not be read.");
       } catch { /* try again next tick */ }
     }, 4000);
     return () => clearInterval(t);
-  }, [reading, root]);
+  }, [reading, root, q]);
 
   async function dismissFailed() {
     try { await api(`/boq-imports/${pending.id}`, { method: "DELETE" }); } catch { /* */ }
@@ -104,6 +114,7 @@ export default function BoqPanel({ projectId, project, me, base }) {
     setError(null); setBusy(true);
     const fd = new FormData();
     fd.append("file", file);
+    if (pkgId) fd.append("package", pkgId);
     try {
       const data = await apiUpload(`${root}/boq/import`, fd);
       setBoq(data);
@@ -115,6 +126,7 @@ export default function BoqPanel({ projectId, project, me, base }) {
     setError(null); setBusy(true);
     const fd = new FormData();
     fd.append("file", file);
+    if (pkgId) fd.append("package", pkgId);
     try {
       const d = await apiUpload(`${root}/boq/capture`, fd);
       // RUNNING: the poll above takes over; DRAFT (small bill, read at once):
@@ -160,8 +172,38 @@ export default function BoqPanel({ projectId, project, me, base }) {
   if (error && !boq) return <section style={card}>{error}</section>;
   if (!boq) return <section style={card}>Loading…</section>;
 
-  const editable = canEdit && !boq.is_locked;
   const isUnit = boq.exists && boq.mode === "UNIT";
+  const packages = onTender ? (boq.packages || []) : [];
+  const divided = packages.length > 0;
+  const pkg = divided ? packages.find((p) => p.id === pkgId) || null : null;
+  // On a divided bill the lines belong to a BOQ, so they are worked on with
+  // one open; the grand summary is for reading.
+  const editable = canEdit && !boq.is_locked && (!divided || !!pkg);
+  const canDivide = onTender && canEdit && !boq.is_locked && !isUnit;
+  // what the summary, the table and the totals below show: the open BOQ
+  const shown = pkg ? { ...boq, total: pkg.amount,
+    total_supply: pkg.amount_supply, total_install: pkg.amount_install,
+    estimated_cost: pkg.estimated_cost, costed_lines: pkg.costed_lines,
+    priced_lines: pkg.priced_lines } : boq;
+  // a capture belongs to the BOQ it was read for
+  const mine = !divided || (pkg && pending?.package === pkg.id);
+
+  async function pkgCall(path, method, body) {
+    setError(null); setBusy(true);
+    try {
+      const data = await api(`${root}/boq/packages${path}`,
+        { method, body });
+      setBoq(data);
+      if ((data.package || null) !== pkgId) {
+        setPending(null);
+        api(`${root}/boq/capture/draft${data.package
+          ? `?package=${data.package}` : ""}`).then(setPending)
+          .catch(() => {});
+      }
+      setBusy(false);
+      return true;
+    } catch (e) { setError(e.message); setBusy(false); return false; }
+  }
   // Unit BOQs are counted by category; lump-only bills have no BoqItem rows, so
   // items.length would read 0 and (below) hide the Lock button.
   const lineCount = isUnit ? (boq.categories?.length || 0)
@@ -174,7 +216,7 @@ export default function BoqPanel({ projectId, project, me, base }) {
   const reconciled = delta != null && Math.abs(delta) < 0.5;
 
   if (editing) {
-    return <BoqEditor root={root} boq={boq} working={onTender} onDone={(saved) => {
+    return <BoqEditor root={root} boq={shown} pkg={pkg} working={onTender} onDone={(saved) => {
       if (saved) setBoq(saved);
       setEditing(false);
     }} />;
@@ -199,23 +241,25 @@ export default function BoqPanel({ projectId, project, me, base }) {
       <div style={{ display: "flex", alignItems: "center", gap: 12,
                     flexWrap: "wrap", marginBottom: 6 }}>
         <Eyebrow meta={boq.exists
-          ? `${lineCount} ${isUnit ? "categories" : "lines"}` : ""}>
+          ? (divided && !pkg ? `${packages.length} BOQs`
+            : `${lineCount} ${isUnit ? "categories" : "lines"}`) : ""}>
           Bill of Quantities{isUnit ? " · unit-based" : ""}
+          {pkg ? ` · ${pkg.name}` : ""}
         </Eyebrow>
         {boq.exists && (
           <Chip tone={boq.is_locked ? "alert" : "info"}>
             {boq.is_locked ? "Locked" : "Draft"}</Chip>
         )}
         {boq.exists && boq.split_rates && <Chip tone="info">Supply + Install</Chip>}
-        {onTender && boq.exists && boq.costed_lines > 0 && (
+        {onTender && boq.exists && shown.costed_lines > 0 && (
           <span style={{ fontSize: 12, color: "var(--muted)" }}
                 title="Internal — the QS's working, never printed">
-            Est. cost <b>{boq.currency} {fmt(boq.estimated_cost)}</b>
-            {Number(boq.estimated_cost) > 0 && (
-              <> · markup <b>{fmt((Number(boq.total) - Number(boq.estimated_cost))
-                              / Number(boq.estimated_cost) * 100)}%</b></>)}
-            {boq.costed_lines < boq.priced_lines
-              && <> · {boq.costed_lines} of {boq.priced_lines} lines costed</>}
+            Est. cost <b>{boq.currency} {fmt(shown.estimated_cost)}</b>
+            {Number(shown.estimated_cost) > 0 && (
+              <> · markup <b>{fmt((Number(shown.total) - Number(shown.estimated_cost))
+                              / Number(shown.estimated_cost) * 100)}%</b></>)}
+            {shown.costed_lines < shown.priced_lines
+              && <> · {shown.costed_lines} of {shown.priced_lines} lines costed</>}
           </span>)}
         {!onTender && boq.exists && isUnit
           && boq.categories?.some((c) => c.is_split) && (
@@ -246,6 +290,14 @@ export default function BoqPanel({ projectId, project, me, base }) {
               <a href={`/api/v1${root}/boq/template`}
                  style={{ ...ghostButton, textDecoration: "none",
                           padding: "4px 12px" }}>⬇ Template</a>
+            )}
+            {canDivide && !divided && (
+              <button style={{ ...ghostButton, padding: "4px 12px" }}
+                      disabled={busy} onClick={() => setAdding(true)}
+                      title={"For an enquiry that comes as several BOQs — "
+                        + "FOH, BOH, MEP — each with its own bills and "
+                        + "summary, under a grand summary"}>
+                ⊞ Several BOQs</button>
             )}
             {editable && (
               <>
@@ -284,7 +336,8 @@ export default function BoqPanel({ projectId, project, me, base }) {
                            onChange={(e) => importFile(e.target.files[0])} />
                     <button style={{ ...ghostButton, padding: "4px 12px" }}
                             onClick={() => setEditing(true)}>
-                      ✎ {boq.exists ? "Edit" : "Enter manually"}</button>
+                      ✎ {(pkg ? pkg.rows > 0 : boq.exists)
+                        ? "Edit" : "Enter manually"}</button>
                   </>
                 )}
               </>
@@ -301,7 +354,7 @@ export default function BoqPanel({ projectId, project, me, base }) {
                       disabled={busy} onClick={() => lock(false)}>
                 Unlock</button>
             )}
-            {boq.exists && !boq.is_locked && (
+            {boq.exists && !boq.is_locked && !divided && (
               <button style={{ ...ghostButton, padding: "4px 12px",
                         color: "#c0392b", borderColor: "#e2b6b6" }}
                       disabled={busy} onClick={delBoq}
@@ -313,7 +366,26 @@ export default function BoqPanel({ projectId, project, me, base }) {
       </div>
       {error && <p style={{ color: "#c0392b", fontSize: 13 }}>{error}</p>}
       {busy && <p style={{ color: "#5a6b78", fontSize: 12.5 }}>Uploading…</p>}
-      {reading && (
+      {(divided || adding) && (
+        <BoqStrip packages={packages} open={pkgId} currency={boq.currency}
+                  total={boq.total} canAdd={canDivide} adding={adding}
+                  hasLines={!divided && lineCount > 0} busy={busy}
+                  onOpen={(id) => { setRemoving(false); load(id); }}
+                  onAdd={() => setAdding(true)}
+                  onCancel={() => setAdding(false)}
+                  onCreate={async (name) => {
+                    if (await pkgCall("", "POST", { name })) setAdding(false);
+                  }} />)}
+      {pkg && (
+        <BoqBar pkg={pkg} packages={packages} canEdit={canDivide} busy={busy}
+                removing={removing} setRemoving={setRemoving}
+                onEdit={(body) => pkgCall(`/${pkg.id}`, "PUT", body)}
+                onRemove={async (body) => {
+                  if (await pkgCall(`/${pkg.id}`, "POST", body)) {
+                    setRemoving(false);
+                  }
+                }} />)}
+      {reading && mine && (
         <div style={{ display: "flex", alignItems: "center", gap: 10,
           padding: "8px 10px", borderRadius: 8, background: "#fff8e6",
           fontSize: 13, marginBottom: 8 }}>
@@ -323,7 +395,7 @@ export default function BoqPanel({ projectId, project, me, base }) {
             ready; you can leave this page and come back.</span>
         </div>
       )}
-      {pending?.status === "FAILED" && editable && (
+      {pending?.status === "FAILED" && editable && mine && (
         <div style={{ display: "flex", alignItems: "center", gap: 10,
           padding: "8px 10px", borderRadius: 8, background: "#fdeceb",
           fontSize: 13, marginBottom: 8 }}>
@@ -334,7 +406,7 @@ export default function BoqPanel({ projectId, project, me, base }) {
         </div>
       )}
 
-      {pending?.status === "DRAFT" && editable && !draft && (
+      {pending?.status === "DRAFT" && editable && mine && !draft && (
         <div style={{ display: "flex", alignItems: "center", gap: 10,
           padding: "8px 10px", borderRadius: 8, background: "#eef6f0",
           fontSize: 13, marginBottom: 8 }}>
@@ -356,11 +428,21 @@ export default function BoqPanel({ projectId, project, me, base }) {
       ) : boq.mode === "UNIT" ? (
         <BoqUnitSummary boq={boq} projectId={projectId} editable={editable}
           onChanged={setBoq} />
+      ) : divided && !pkg ? (
+        <GrandSummary boq={boq} packages={packages} canEdit={canDivide}
+                      busy={busy} onOpen={(id) => load(id)}
+                      onOrder={(order) => pkgCall("", "POST", { order })} />
+      ) : pkg && pkg.rows === 0 ? (
+        <p style={{ color: "var(--muted)", fontSize: 13 }}>
+          Nothing in {pkg.name} yet.{editable ? " Capture its bill from the "
+            + "client's PDF or Excel, import the filled template, or enter "
+            + "it manually — it goes into this BOQ only." : ""}
+        </p>
       ) : (
         <>
-          <BillSummary boq={boq} />
+          <BillSummary boq={shown} />
           <VeAccepted boq={boq} />
-          <BoqTable boq={boq} working={onTender}
+          <BoqTable boq={shown} working={onTender}
                     onWork={canEdit || onTender ? setWorkItem : null} />
           {workItem && (
             <WorkingsModal root={root} boq={boq} item={workItem} me={me}
@@ -371,12 +453,17 @@ export default function BoqPanel({ projectId, project, me, base }) {
                         marginTop: 10, fontSize: 13, flexWrap: "wrap" }}>
             {boq.split_rates && (
               <>
-                <span>Supply <strong>{boq.currency} {fmt(boq.total_supply)}</strong></span>
-                <span>Install <strong>{boq.currency} {fmt(boq.total_install)}</strong></span>
+                <span>Supply <strong>{boq.currency} {fmt(shown.total_supply)}</strong></span>
+                <span>Install <strong>{boq.currency} {fmt(shown.total_install)}</strong></span>
               </>
             )}
             <span style={{ fontSize: 15 }}>
-              BOQ total <strong>{boq.currency} {fmt(boq.total)}</strong></span>
+              {pkg ? `${pkg.name} total` : "BOQ total"}{" "}
+              <strong>{boq.currency} {fmt(shown.total)}</strong></span>
+            {pkg && (
+              <span style={{ color: "var(--muted)" }}>
+                all BOQs <strong>{boq.currency} {fmt(boq.total)}</strong>
+              </span>)}
           </div>
           {contractVal != null && (
             <p style={{ textAlign: "right", fontSize: 12.5, marginTop: 4,
@@ -749,9 +836,338 @@ function VeAccepted({ boq }) {
 // the money sits (owner 2026-12-02). Grouped by the server the same way the
 // offer's summary page prints, so screen and print agree. A bill's name takes
 // the reader to where it starts. Nothing to summarise in a bill of one.
+// The BOQs of a divided bill, as tabs: the grand summary, then each BOQ.
+function BoqStrip({ packages, open, currency, total, canAdd, adding, hasLines,
+                    busy, onOpen, onAdd, onCancel, onCreate }) {
+  const [name, setName] = useState("");
+  const tab = (on) => ({
+    padding: "6px 12px", borderRadius: 8, cursor: "pointer", fontSize: 13,
+    border: `1px solid ${on ? "var(--navy)" : "var(--line)"}`,
+    background: on ? "var(--navy)" : "#fff",
+    color: on ? "#fff" : "var(--ink, #1a2530)", fontWeight: on ? 700 : 500,
+    textAlign: "left", lineHeight: 1.25 });
+  const sub = (on) => ({ display: "block", fontSize: 11, fontWeight: 400,
+    color: on ? "rgba(255,255,255,.8)" : "var(--muted)",
+    fontVariantNumeric: "tabular-nums" });
+  return (
+    <div style={{ margin: "6px 0 12px" }}>
+      {packages.length > 0 && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap",
+                      alignItems: "stretch" }}>
+          <button type="button" style={tab(!open)} disabled={busy}
+                  onClick={() => onOpen(null)}>
+            Grand summary
+            <span style={sub(!open)}>{currency} {fmt(total)}</span>
+          </button>
+          {packages.map((p) => (
+            <button key={p.id} type="button" style={tab(open === p.id)}
+                    disabled={busy} onClick={() => onOpen(p.id)}
+                    title={p.assigned_to ? `Priced by ${p.assigned_to}` : ""}>
+              {p.priced ? "✓ " : ""}{p.name}
+              <span style={sub(open === p.id)}>
+                {p.rows ? fmt(p.amount) : "empty"}</span>
+            </button>
+          ))}
+          {canAdd && !adding && (
+            <button type="button" disabled={busy} onClick={onAdd}
+                    style={{ ...ghostButton, padding: "6px 12px" }}>
+              ＋ Add BOQ</button>)}
+        </div>
+      )}
+      {adding && (
+        <form onSubmit={(e) => { e.preventDefault(); onCreate(name); }}
+              style={{ display: "flex", gap: 8, alignItems: "center",
+                       flexWrap: "wrap", marginTop: packages.length ? 8 : 0,
+                       padding: "8px 10px", borderRadius: 8,
+                       background: "#f4f7fa", fontSize: 13 }}>
+          <span>
+            {packages.length ? "Name of the new BOQ"
+              : hasLines
+                ? "The lines already on this bill become the first BOQ. "
+                  + "Name it"
+                : "Name of the first BOQ"}
+          </span>
+          <input autoFocus value={name} maxLength={80}
+                 placeholder="FOH, BOH, MEP…"
+                 onChange={(e) => setName(e.target.value)}
+                 style={{ ...inputStyle, width: 220, padding: "4px 8px" }} />
+          <button type="submit" disabled={busy || !name.trim()}
+                  style={{ ...buttonStyle, padding: "4px 14px" }}>
+            {packages.length ? "Add BOQ" : "Divide the bill"}</button>
+          <button type="button" style={{ ...ghostButton, padding: "4px 12px" }}
+                  onClick={() => { setName(""); onCancel(); }}>Cancel</button>
+        </form>
+      )}
+    </div>
+  );
+}
+
+// The open BOQ's own line: who prices it, whether they have finished, and
+// renaming or removing it.
+function BoqBar({ pkg, packages, canEdit, busy, removing, setRemoving, onEdit,
+                  onRemove }) {
+  const [people, setPeople] = useState([]);
+  const [renaming, setRenaming] = useState(false);
+  const [name, setName] = useState(pkg.name);
+  const others = packages.filter((p) => p.id !== pkg.id);
+  const [what, setWhat] = useState(others.length ? "move" : "keep");
+  const [into, setInto] = useState(others[0]?.id || "");
+  useEffect(() => {
+    if (canEdit) api("/tenders/assignees").then(setPeople).catch(() => {});
+  }, [canEdit]);
+  useEffect(() => {
+    setName(pkg.name); setRenaming(false);
+    setWhat(others.length ? "move" : "keep"); setInto(others[0]?.id || "");
+  }, [pkg.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const small = { ...ghostButton, padding: "3px 10px", fontSize: 12 };
+  return (
+    <div style={{ margin: "0 0 10px", padding: "8px 10px", borderRadius: 8,
+                  border: "1px solid var(--line)", fontSize: 13 }}>
+      <div style={{ display: "flex", gap: 10, alignItems: "center",
+                    flexWrap: "wrap" }}>
+        {renaming ? (
+          <form style={{ display: "flex", gap: 6 }}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (await onEdit({ name })) setRenaming(false);
+                }}>
+            <input autoFocus value={name} maxLength={80}
+                   onChange={(e) => setName(e.target.value)}
+                   style={{ ...inputStyle, width: 200, padding: "3px 8px" }} />
+            <button type="submit" style={{ ...buttonStyle, padding: "3px 12px" }}
+                    disabled={busy || !name.trim()}>Save</button>
+            <button type="button" style={small}
+                    onClick={() => { setName(pkg.name); setRenaming(false); }}>
+              Cancel</button>
+          </form>
+        ) : (
+          <strong style={{ fontSize: 14 }}>{pkg.name}</strong>
+        )}
+        <span style={{ color: "var(--muted)" }}>
+          {pkg.bills.length} bill{pkg.bills.length === 1 ? "" : "s"} ·{" "}
+          {pkg.lines} line{pkg.lines === 1 ? "" : "s"}</span>
+        {canEdit ? (
+          <label style={{ color: "var(--muted)" }}>Priced by{" "}
+            <select value={pkg.assigned_to_id || ""} disabled={busy}
+                    onChange={(e) => onEdit({ assigned_to: e.target.value || null })}
+                    style={{ ...inputStyle, width: 190, padding: "2px 6px",
+                             fontSize: 12.5 }}>
+              <option value="">— nobody named —</option>
+              {people.map((u) => (
+                <option key={u.id} value={u.id}>{u.full_name || u.name}</option>))}
+            </select>
+          </label>
+        ) : pkg.assigned_to && (
+          <span style={{ color: "var(--muted)" }}>Priced by {pkg.assigned_to}</span>
+        )}
+        {pkg.priced
+          ? <Chip tone="ok">Priced{pkg.priced_by ? ` · ${pkg.priced_by}` : ""}</Chip>
+          : <Chip tone="info">Being priced</Chip>}
+        {canEdit && (
+          <div style={{ marginLeft: "auto", display: "flex", gap: 6,
+                        flexWrap: "wrap" }}>
+            <button type="button" style={small} disabled={busy}
+                    title={pkg.priced
+                      ? "Say this BOQ is still being priced"
+                      : "Tell the others this BOQ is priced. It can still "
+                        + "be edited."}
+                    onClick={() => onEdit({ priced: !pkg.priced })}>
+              {pkg.priced ? "Not finished" : "✓ Mark priced"}</button>
+            {!renaming && (
+              <button type="button" style={small} disabled={busy}
+                      onClick={() => setRenaming(true)}>Rename</button>)}
+            <button type="button" disabled={busy}
+                    style={{ ...small, color: "#c0392b",
+                             borderColor: "#e2b6b6" }}
+                    onClick={() => (pkg.rows
+                      ? setRemoving(!removing)
+                      : window.confirm(`Remove the empty BOQ ${pkg.name}?`)
+                        && onRemove({}))}>
+              Remove BOQ…</button>
+          </div>
+        )}
+      </div>
+      {removing && pkg.rows > 0 && (
+        <div style={{ marginTop: 8, padding: "8px 10px", borderRadius: 8,
+                      background: "#fdf3f2" }}>
+          <div style={{ marginBottom: 6 }}>
+            <strong>{pkg.name}</strong> holds {pkg.rows} row
+            {pkg.rows === 1 ? "" : "s"}. What becomes of them?</div>
+          {others.length > 0 && (
+            <label style={{ display: "block", marginBottom: 4 }}>
+              <input type="radio" checked={what === "move"}
+                     onChange={() => setWhat("move")} />{" "}
+              Move them into{" "}
+              <select value={into} onChange={(e) => setInto(e.target.value)}
+                      onFocus={() => setWhat("move")}
+                      style={{ ...inputStyle, width: 180, padding: "2px 6px",
+                               fontSize: 12.5 }}>
+                {others.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>))}
+              </select>
+            </label>)}
+          {others.length === 0 && (
+            <label style={{ display: "block", marginBottom: 4 }}>
+              <input type="radio" checked={what === "keep"}
+                     onChange={() => setWhat("keep")} />{" "}
+              Keep them — the bill goes back to one BOQ, with every line
+              still on it
+            </label>)}
+          <label style={{ display: "block", marginBottom: 8 }}>
+            <input type="radio" checked={what === "delete"}
+                   onChange={() => setWhat("delete")} />{" "}
+            Delete them with the BOQ — their costs and workings go too
+          </label>
+          <button type="button" disabled={busy}
+                  style={{ ...buttonStyle, padding: "4px 14px",
+                           background: "#c0392b", borderColor: "#c0392b" }}
+                  onClick={() => {
+                    if (what === "delete" && !window.confirm(
+                      `Delete ${pkg.name} and its ${pkg.rows} rows? `
+                      + "This cannot be undone.")) return;
+                    onRemove(what === "move" ? { lines: "move", into }
+                      : { lines: what });
+                  }}>
+            Remove {pkg.name}</button>{" "}
+          <button type="button" style={small}
+                  onClick={() => setRemoving(false)}>Cancel</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// The grand summary of a divided bill: one row for each BOQ. The discount,
+// provisional sums and GST are the offer's and sit on the Offer tab.
+function GrandSummary({ boq, packages, canEdit, busy, onOpen, onOrder }) {
+  const split = boq.split_rates;
+  const total = Number(boq.total) || 0;
+  const money = (v) => (Number(v) ? fmt(v) : "—");
+  const num = { ...td, textAlign: "right", whiteSpace: "nowrap",
+                fontVariantNumeric: "tabular-nums" };
+  const foot = { ...num, fontWeight: 700, borderTop: "2px solid var(--line)" };
+  const ids = packages.map((p) => p.id);
+  const shift = (i, dir) => {
+    const next = ids.slice();
+    [next[i], next[i + dir]] = [next[i + dir], next[i]];
+    onOrder(next);
+  };
+  const cost = packages.reduce((a, p) => a + Number(p.estimated_cost || 0), 0);
+  const allCosted = packages.every((p) => p.costed_lines === p.priced_lines);
+  const pct = (amount, c) => (Number(c) > 0
+    ? `${((Number(amount) - Number(c)) / Number(c) * 100).toFixed(1)}%` : "—");
+  return (
+    <div style={{ margin: "4px 0 8px", border: "1px solid var(--line)",
+                  borderRadius: 10, overflow: "hidden" }}>
+      <div style={{ padding: "8px 12px", fontSize: 12, fontWeight: 700,
+                    letterSpacing: ".04em", textTransform: "uppercase",
+                    color: "var(--navy)", background: "#f4f7fa" }}>
+        Grand summary · {packages.length} BOQ{packages.length === 1 ? "" : "s"}
+      </div>
+      <div style={{ overflowX: "auto" }}>
+        <table style={{ width: "100%", borderCollapse: "collapse",
+                        fontSize: 12.5 }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, width: 40 }}>No</th>
+              <th style={th}>BOQ</th>
+              <th style={{ ...th, textAlign: "right", width: 54 }}>Bills</th>
+              <th style={{ ...th, textAlign: "right", width: 60 }}>Lines</th>
+              {split && <th style={{ ...th, textAlign: "right", width: 120 }}>
+                Material</th>}
+              {split && <th style={{ ...th, textAlign: "right", width: 120 }}>
+                Labour</th>}
+              <th style={{ ...th, textAlign: "right", width: 140 }}>
+                Amount ({boq.currency})</th>
+              <th style={{ ...th, textAlign: "right", width: 60 }}>Share</th>
+              <th style={{ ...th, textAlign: "right", width: 130 }}
+                  title="Internal — never printed">Est. cost</th>
+              <th style={{ ...th, textAlign: "right", width: 70 }}
+                  title="Internal — never printed">Markup</th>
+              <th style={{ ...th, width: 150 }}>Priced by</th>
+              {canEdit && <th style={{ ...th, width: 56 }} />}
+            </tr>
+          </thead>
+          <tbody>
+            {packages.map((p, i) => (
+              <tr key={p.id}>
+                <td style={td}>{p.no}</td>
+                <td style={td}>
+                  <a href="#" title="Open this BOQ"
+                     onClick={(e) => { e.preventDefault(); onOpen(p.id); }}
+                     style={{ color: "var(--link, var(--sky))",
+                              textDecoration: "none", fontWeight: 600 }}>
+                    {p.name}</a></td>
+                <td style={{ ...num, color: "var(--muted)" }}>{p.bills.length}</td>
+                <td style={{ ...num, color: "var(--muted)" }}>{p.lines}</td>
+                {split && <td style={num}>{money(p.amount_supply)}</td>}
+                {split && <td style={num}>{money(p.amount_install)}</td>}
+                <td style={{ ...num, fontWeight: 600 }}>{money(p.amount)}</td>
+                <td style={{ ...num, color: "var(--muted)" }}>
+                  {total > 0 && Number(p.amount)
+                    ? `${(Number(p.amount) / total * 100).toFixed(1)}%` : "—"}
+                </td>
+                <td style={num}
+                    title={p.costed_lines < p.priced_lines
+                      ? `${p.costed_lines} of ${p.priced_lines} lines costed`
+                      : ""}>
+                  {money(p.estimated_cost)}
+                  {p.costed_lines < p.priced_lines ? " *" : ""}</td>
+                <td style={num}>
+                  {p.priced_lines > 0 && p.costed_lines === p.priced_lines
+                    ? pct(p.amount, p.estimated_cost) : "—"}</td>
+                <td style={td}>
+                  {p.assigned_to || <span style={{ color: "var(--muted)" }}>—</span>}
+                  {" "}{p.priced
+                    ? <Chip tone="ok">Priced</Chip>
+                    : p.rows > 0 ? <Chip tone="info">Being priced</Chip>
+                      : <Chip tone="alert">Empty</Chip>}</td>
+                {canEdit && (
+                  <td style={{ ...td, whiteSpace: "nowrap" }}>
+                    <button type="button" title="Move up" style={miniBtn}
+                            disabled={busy || i === 0}
+                            onClick={() => shift(i, -1)}>▲</button>{" "}
+                    <button type="button" title="Move down" style={miniBtn}
+                            disabled={busy || i === packages.length - 1}
+                            onClick={() => shift(i, 1)}>▼</button>
+                  </td>)}
+              </tr>
+            ))}
+          </tbody>
+          <tfoot>
+            <tr>
+              <td style={{ ...foot, textAlign: "left" }} colSpan={4}>
+                Total of the BOQs</td>
+              {split && <td style={foot}>{fmt(boq.total_supply)}</td>}
+              {split && <td style={foot}>{fmt(boq.total_install)}</td>}
+              <td style={foot}>{fmt(boq.total)}</td>
+              <td style={foot} />
+              <td style={foot}>{money(cost)}{allCosted ? "" : " *"}</td>
+              <td style={foot}>{allCosted ? pct(boq.total, cost) : "—"}</td>
+              <td style={foot} colSpan={canEdit ? 2 : 1} />
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <div style={{ padding: "8px 12px", fontSize: 12, color: "var(--muted)",
+                    borderTop: "1px solid var(--line)" }}>
+        The discount, provisional sums and GST belong to the whole offer and
+        are added once, on the Offer tab. Each BOQ prints with its own
+        summary and bills, after the final summary.
+        {!allCosted && " * Not every line is costed, so no markup is shown."}
+      </div>
+    </div>
+  );
+}
+
 function BillSummary({ boq }) {
   const bills = boq.bills || [];
   if (bills.length < 2) return null;
+  // A project's bill won as several BOQs shows them all: each bill says
+  // which BOQ it is in. With one BOQ open on a tender that would only repeat
+  // the BOQ's name down the column.
+  const part = boq.package ? {} : Object.fromEntries(
+    (boq.packages || []).map((p) => [p.id, p.name]));
   const split = boq.split_rates;
   const total = Number(boq.total) || 0;
   const money = (v) => (Number(v) ? fmt(v) : "—");
@@ -788,14 +1204,14 @@ function BillSummary({ boq }) {
           </thead>
           <tbody>
             {bills.map((b) => (
-              <tr key={b.no}>
+              <tr key={b.first_id}>
                 <td style={td}>{b.no}</td>
                 <td style={td}>
                   <a href="#" title="Go to this bill"
                      onClick={(e) => { e.preventDefault(); go(b.first_id); }}
                      style={{ color: "var(--link, var(--sky))",
                               textDecoration: "none", fontWeight: 600 }}>
-                    {b.name}</a></td>
+                    {part[b.package] ? `${part[b.package]} — ` : ""}{b.name}</a></td>
                 <td style={{ ...num, color: "var(--muted)" }}>{b.lines}</td>
                 {split && <td style={num}>{money(b.amount_supply)}</td>}
                 {split && <td style={num}>{money(b.amount_install)}</td>}
@@ -946,7 +1362,7 @@ function BoqTable({ boq, working, onWork }) {
 
 // A lightweight editable grid for manual entry / corrections. Import handles
 // the bulk; this is for tweaks and small BOQs.
-function BoqEditor({ root, boq, onDone, working }) {
+function BoqEditor({ root, boq, onDone, working, pkg }) {
   const blank = () => ({ section: "", item_code: "", description: "",
     unit: "", qty: "", unit_cost: "", markup_percent: "", rate_supply: "",
     labour_cost: "", labour_markup_percent: "", rate_install: "",
@@ -1006,8 +1422,11 @@ function BoqEditor({ root, boq, onDone, working }) {
   async function save() {
     setError(null); setBusy(true);
     try {
+      // one BOQ of a divided bill is saved on its own: a colleague pricing
+      // another is not written over
       const data = await api(`${root}/boq/items`,
-        { method: "POST", body: { rows } });
+        { method: "POST",
+          body: pkg ? { rows, package: pkg.id } : { rows } });
       onDone(data);
     } catch (e) { setError(e.message); setBusy(false); }
   }
@@ -1016,7 +1435,7 @@ function BoqEditor({ root, boq, onDone, working }) {
     <section style={card}>
       <div style={{ display: "flex", alignItems: "center", gap: 10,
                     marginBottom: 8 }}>
-        <Eyebrow>Edit BOQ</Eyebrow>
+        <Eyebrow>Edit BOQ{pkg ? ` · ${pkg.name}` : ""}</Eyebrow>
         <span style={{ fontSize: 12, color: "var(--muted)" }}>
           Tick <b>H</b> for a bill/section heading. Tick <b>D</b> for a discount
           — enter the amount in Material; it lowers the BOQ total and is claimed
@@ -1032,7 +1451,7 @@ function BoqEditor({ root, boq, onDone, working }) {
                   onClick={() => onDone(null)}>Cancel</button>
           <button style={{ ...buttonStyle, padding: "4px 14px" }}
                   disabled={busy} onClick={save}>
-            {busy ? "Saving…" : "Save BOQ"}</button>
+            {busy ? "Saving…" : (pkg ? `Save ${pkg.name}` : "Save BOQ")}</button>
         </div>
       </div>
       {error && <p style={{ color: "#c0392b", fontSize: 13 }}>{error}</p>}

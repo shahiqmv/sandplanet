@@ -46,7 +46,12 @@ def _bills(boq):
     for no, (_name, lines) in enumerate(groups, 1):
         for it in lines:
             where[it.id] = no
+    # On a bill divided into several BOQs two bills may share a name; the
+    # dialog says which BOQ each is in (`label`).
+    part = dict(boq.packages.values_list("id", "name"))
     out = [{"no": no, "name": name, "rows": [], "lines": len(lines),
+            "label": (f"{part[lines[0].package_id]} — {name}"
+                      if lines[0].package_id in part else name),
             "amount": sum((i.amount or ZERO for i in lines), ZERO)}
            for no, (name, lines) in enumerate(groups, 1)]
     waiting = []                 # headings go with the lines that follow
@@ -92,7 +97,7 @@ def plan(t):
         "currency": boq.currency if boq is not None else t.currency,
         "blocked": reason, "max_offers": MAX_OFFERS,
         "bills": ([] if boq is None else
-                  [{"no": b["no"], "name": b["name"], "lines": b["lines"],
+                  [{"no": b["no"], "name": b["label"], "lines": b["lines"],
                     "amount": b["amount"]} for b in _bills(boq)]),
         "has_discount": bool(t.discount_amount),
         "provisional_items": t.provisional_items.count(),

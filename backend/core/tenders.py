@@ -827,6 +827,8 @@ def issue_lines(t, boq=None):
                "rate": _s(it.rate_total), "amount": _s(it.amount),
                "is_heading": it.is_heading, "is_discount": it.is_discount,
                "price_note": it.price_note,
+               # which BOQ of a divided bill (FOH, BOH, MEP) the line is in
+               "package": it.package_id,
                # the house's side — never printed
                "unit_cost": _s(it.unit_cost),
                "markup_percent": _s(it.markup_percent),
@@ -1275,9 +1277,19 @@ def _bills(boq, rate=None):
     from .commercial import bill_groups
     rows, total = [], Decimal("0")
     groups = bill_groups(boq.items.all().order_by("sort_order", "id"))
+    # A bill divided into several BOQs (FOH, BOH, MEP): each bill says which
+    # it is in and its number there (`pno`), which is how it prints. `no`
+    # stays one count over the whole offer — it is how a bill is told from
+    # another, and two BOQs each have a Bill No. 1.
+    names = dict(boq.packages.values_list("id", "name"))
+    within = {}
     for no, (name, lines) in enumerate(groups, 1):
+        pid = lines[0].package_id
+        within[pid] = within.get(pid, 0) + 1
         current = {"no": no, "name": name, "amount": Decimal("0"),
-                   "amount_usd": Decimal("0"), "lines": len(lines)}
+                   "amount_usd": Decimal("0"), "lines": len(lines),
+                   "package": pid, "package_name": names.get(pid, ""),
+                   "pno": within[pid]}
         rows.append(current)
         for it in lines:
             # `rate` set = an MVR offer priced in USD: the amounts are
@@ -1289,6 +1301,26 @@ def _bills(boq, rate=None):
             current["amount_usd"] += (money["amount_usd"] if money
                                       else Decimal("0")) or Decimal("0")
     return rows, total
+
+
+def boq_parts(boq, bills):
+    """The BOQs of a divided bill as the offer shows them: each with its own
+    bills (its sub summary) and its total, for the grand summary. [] for a
+    bill that is not divided. A BOQ with nothing priced in it is left out —
+    it has no summary to print — and the rest are numbered as they stand."""
+    if boq is None:
+        return []
+    out = []
+    for p in boq.packages.all():
+        mine = [b for b in bills if b.get("package") == p.id]
+        if not mine:
+            continue
+        out.append({
+            "id": p.id, "no": len(out) + 1, "name": p.name, "bills": mine,
+            "amount": sum((b["amount"] for b in mine), Decimal("0")),
+            "amount_usd": sum((b["amount_usd"] for b in mine),
+                              Decimal("0"))})
+    return out
 
 
 def bill_totals(t, boq=None):
@@ -1433,7 +1465,29 @@ def snapshot(t):
         "digest_read": t.digests.filter(status="DONE").exists(),
         # a value-engineering revision: its options, and the margin with them
         "ve": _ve_approval(t),
+        # a bill divided into several BOQs: what each comes to, what it is
+        # expected to cost, and who priced it — in the bill's own currency
+        "packages": _package_review(boq),
     }
+
+
+def _package_review(boq):
+    from . import boq_packages
+    out = []
+    for p in boq_packages.summary(boq):
+        cost = p["estimated_cost"]
+        full = p["priced_lines"] and p["costed_lines"] == p["priced_lines"]
+        out.append({
+            "id": p["id"], "no": p["no"], "name": p["name"],
+            "bills": len(p["bills"]), "lines": p["lines"],
+            "amount": p["amount"], "estimated_cost": cost,
+            "priced_lines": p["priced_lines"],
+            "costed_lines": p["costed_lines"],
+            # a markup read off half a BOQ's costs is not that BOQ's markup
+            "markup_percent": (((p["amount"] - cost) / cost * 100).quantize(
+                Decimal("0.1")) if cost > 0 and full else None),
+            "assigned_to": p["assigned_to"], "priced": p["priced"]})
+    return out
 
 
 def _ve_approval(t):
@@ -1636,10 +1690,14 @@ def submission_context(t):
     split = bool(boq is not None and boq.split_rates)
     heads = _bill_heads(split, rate is not None)
     n_rate = 2 if split else 1          # rate columns before each amount
-    # The total row: blank under the rates, the total under each amount.
-    tot_cells = [""] * (n_rate - 1) + [_money(bill_total)]
-    if rate is not None:
-        tot_cells += [""] * n_rate + [_money(bill_usd)]
+
+    def total_cells(amount, amount_usd):
+        # The total row: blank under the rates, the total under each amount.
+        cells = [""] * (n_rate - 1) + [_money(amount)]
+        if rate is not None:
+            cells += [""] * n_rate + [_money(amount_usd)]
+        return cells
+    tot_cells = total_cells(bill_total, bill_usd)
 
     def fdate(d):
         return d.strftime("%d %B %Y") if d else ""
@@ -1670,9 +1728,34 @@ def submission_context(t):
         *[(x.get("label", ""), x.get("text", ""))
           for x in (t.extra_terms or []) if isinstance(x, dict)],
     ]
+    bill_rows = ([{
+        "is_heading": it.is_heading and not _is_note(it),
+        "is_note": _is_note(it),
+        "section": _heading_text(it),
+        "item_code": it.item_code, "description": it.description,
+        "unit": it.unit,
+        "qty": (f"{it.qty:,}" if it.qty is not None else ""),
+        "ve_tag": ve_tags.get(it.id, ""),
+        "package": it.package_id,
+        **_line_fmt(it, rate, split),
+    } for it in boq.items.all().order_by("sort_order", "id")]
+        if boq is not None else [])
+
+    def bill_fmt(b):
+        return {**b, "amount_fmt": _money(b["amount"]),
+                "usd_fmt": _money(b["amount_usd"])}
+    # A bill divided into several BOQs prints a grand summary of the BOQs,
+    # then each BOQ with its own summary and its own bills (owner 2026-12-13).
+    parts = [{**p, "amount_fmt": _money(p["amount"]),
+              "usd_fmt": _money(p["amount_usd"]),
+              "bills": [bill_fmt(b) for b in p["bills"]],
+              "rows": [r for r in bill_rows if r["package"] == p["id"]],
+              "tot_cells": total_cells(p["amount"], p["amount_usd"])}
+             for p in boq_parts(boq, bills)]
     return {
         "mark_src": mark_src(), "font_dir": _font_dir(),
         "co": company_info(),
+        "packages": parts,
         # The cover's reference: theirs if they keep one, ours otherwise.
         "ref": t.doc_ref or doc.ref,
         "system_ref": doc.ref,
@@ -1682,9 +1765,7 @@ def submission_context(t):
         "due_date": fdate(t.due_date),
         "enquiry_date": fdate(t.enquiry_date),
         "tender": t, "doc": doc, "rev": rev, "site": doc.site,
-        "boq": boq, "bills": [{**b, "amount_fmt": _money(b["amount"]),
-                               "usd_fmt": _money(b["amount_usd"])}
-                              for b in bills],
+        "boq": boq, "bills": [bill_fmt(b) for b in bills],
         "bill_total": bill_total, "bill_total_fmt": _money(bill_total),
         # An MVR offer priced in USD prints a dollar column beside every
         # rufiyaa one (owner 2026-11-25).
@@ -1702,17 +1783,7 @@ def submission_context(t):
                        "usd_fmt": _money(p.get("amount_usd"))}
                       for p in stack["provisional_items"]],
         # The bill itself, with its money already grouped.
-        "boq_rows": ([{
-            "is_heading": it.is_heading and not _is_note(it),
-            "is_note": _is_note(it),
-            "section": _heading_text(it),
-            "item_code": it.item_code, "description": it.description,
-            "unit": it.unit,
-            "qty": (f"{it.qty:,}" if it.qty is not None else ""),
-            "ve_tag": ve_tags.get(it.id, ""),
-            **_line_fmt(it, rate, split),
-        } for it in boq.items.all().order_by("sort_order", "id")]
-            if boq is not None else []),
+        "boq_rows": bill_rows,
         # The bill's money columns and how its rows span them.
         "bill_heads": [{"label": h, "width": w} for h, w in heads],
         "bill_head_span": 3 + len(heads),

@@ -4891,6 +4891,42 @@ class Boq(models.Model):
         return sum((c.line_total for c in self.categories.all()), Decimal("0"))
 
 
+class BoqPackage(models.Model):
+    """One of several BOQs inside a bill — FOH, BOH, MEP on a resort tender.
+
+    A large enquiry arrives as several bills of quantities, each with its own
+    bills and its own summary, and a grand summary over them all (owner
+    2026-12-13). They are kept as named parts of the ONE bill the tender
+    owns, not as bills of their own: the offer is still one offer — one
+    approval, one discount, one GST line — and everything built on a
+    tender's bill (the check, the pack, the award) goes on reading one bill.
+    A bill with no packages is exactly what it was before.
+
+    Different people may price different BOQs at the same time, so a save
+    writes one package's lines and leaves the others alone."""
+
+    boq = models.ForeignKey(Boq, on_delete=models.CASCADE,
+                            related_name="packages")
+    name = models.CharField(max_length=80)
+    sort_order = models.IntegerField(default=0)
+    # Who is pricing it, and whether they have finished. Said, not enforced:
+    # nobody is locked out of a colleague's BOQ.
+    assigned_to = models.ForeignKey(User, on_delete=models.SET_NULL,
+                                    null=True, blank=True, related_name="+")
+    priced_at = models.DateTimeField(null=True, blank=True)
+    priced_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True,
+                                  blank=True, related_name="+")
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort_order", "id"]
+
+    def __str__(self):
+        return self.name
+
+
 class BoqItem(models.Model):
     """One BOQ line. A priced item carries qty × rate; the rate splits into a
     supply (material) leg and an installation (labour) leg — a combined-rate
@@ -4899,6 +4935,13 @@ class BoqItem(models.Model):
     no money. `section` groups items under a bill/trade for subtotals."""
 
     boq = models.ForeignKey(Boq, on_delete=models.CASCADE, related_name="items")
+    # The BOQ this line belongs to, where the bill is divided into several
+    # (FOH, BOH, MEP). Null on a bill that is not divided — every bill before
+    # 2026-12-13. `sort_order` stays one sequence over the whole bill, with
+    # each package's lines together, so anything that reads the bill in order
+    # reads it package by package without knowing packages exist.
+    package = models.ForeignKey("BoqPackage", on_delete=models.CASCADE,
+                                null=True, blank=True, related_name="items")
     # Unit-mode only: the per-unit category this line prices. Null on a
     # conventional BOQ (unchanged).
     category = models.ForeignKey("BoqCategory", on_delete=models.CASCADE,
@@ -5294,6 +5337,10 @@ class BoqImport(models.Model):
                                 blank=True, related_name="boq_imports")
     tender = models.ForeignKey("Tender", on_delete=models.CASCADE, null=True,
                                blank=True, related_name="boq_imports")
+    # The BOQ the capture is for, on a bill divided into several: its rows
+    # are loaded into that one and no other.
+    package = models.ForeignKey("BoqPackage", on_delete=models.CASCADE,
+                                null=True, blank=True, related_name="imports")
     source = models.CharField(max_length=4, choices=Source.choices)
     filename = models.CharField(max_length=200, blank=True)
     status = models.CharField(max_length=10, choices=Status.choices,

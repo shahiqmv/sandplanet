@@ -134,11 +134,18 @@ def money_map(t, items=None):
             "markup_percent": (float(((i.amount - cost) / cost * 100)
                                      .quantize(Decimal("0.1")))
                                if cost else None)})
-    bills = [{"no": b["no"], "name": b["name"], "lines": b["lines"],
+    # A bill divided into several BOQs: each bill says which it is in, and
+    # the bills are counted over the whole offer.
+    part = (dict(boq.packages.values_list("id", "name"))
+            if boq is not None else {})
+    bills = [{"no": n,
+              "name": (f"{part[b['package']]} — {b['name']}"
+                       if b.get("package") in part else b["name"]),
+              "lines": b["lines"],
               "first_id": b["first_id"], "amount": str(_q2(b["amount"])),
               "share": (float((b["amount"] / total * 100)
                               .quantize(Decimal("0.1"))) if total else 0)}
-             for b in bill_summary(items)]
+             for n, b in enumerate(bill_summary(items), 1)]
     bills.sort(key=lambda b: Decimal(b["amount"]), reverse=True)
     return {"currency": boq.currency if boq is not None else "USD",
             "total": str(_q2(total)), "priced_lines": len(real),

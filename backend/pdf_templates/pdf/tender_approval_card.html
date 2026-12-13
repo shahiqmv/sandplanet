@@ -119,6 +119,19 @@
   </div></td>
 </tr></table>
 
+{% if packages %}
+<h3>BOQS IN THIS OFFER · {{ cost_currency }}</h3>
+<table class="revs">
+  {% for p in packages %}
+  <tr>
+    <td>{{ p.name }}<div class="by">{% if p.who %}{{ p.who }} · {% endif %}{{ p.note }}</div></td>
+    <td class="v">{{ p.amount }}</td>
+    <td class="m">{{ p.markup|default:"—" }}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% endif %}
+
 <h3>REVISIONS</h3>
 <table class="revs">
   {% for r in revisions %}

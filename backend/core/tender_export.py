@@ -464,8 +464,10 @@ def pack_workbook(t):
         f"{ctx['rev_label']}, provided for the client's own workings. The "
         "signed proposal is the offer: where this workbook and the signed "
         "proposal differ, the signed proposal governs. The Summary sheet "
-        "carries the figures as offered. On the Bill of Quantities sheet "
-        "each amount is its quantity multiplied by its rate, so the sheet "
+        "carries the figures as offered. On "
+        + ("each BOQ's own sheet " if ctx.get("packages")
+           else "the Bill of Quantities sheet ")
+        + "each amount is its quantity multiplied by its rate, so the sheet "
         "can be worked in.")
     _merge(ws, r, 1, last, about, size=9, color=_AMBER, fill="FFF7E0",
            lines=_lines(about, 105), border=True)
@@ -494,8 +496,9 @@ def pack_workbook(t):
            f"{ctx['rev_label']}  |  Date: {ctx['issue_date']}", size=9,
            color=_MUTED, align=_LEFT)
     head = 5
-    heads = ["Bill no.", "Description", f"Amount ({ccy})"] + (
-        ["Amount (USD)"] if dual else [])
+    parts = ctx.get("packages") or []
+    heads = ["BOQ no." if parts else "Bill no.", "Description",
+             f"Amount ({ccy})"] + (["Amount (USD)"] if dual else [])
     for i, h in enumerate(heads, start=1):
         _put(sm, head, i, h, bold=True, size=9, color=_WHITE,
              fill=pal["head"], align=_CENTER, border=True)
@@ -516,7 +519,11 @@ def pack_workbook(t):
             c.number_format = _STACK
         r += 1
 
-    for b in ctx["bills"]:
+    # several BOQs: the grand summary carries each one's total, and each
+    # has its own summary below and its own sheet of bills
+    for p in parts:
+        money_row(f"{p['no']}.00", p["name"], p["amount"], p["amount_usd"])
+    for b in ([] if parts else ctx["bills"]):
         money_row(f"{b['no']}.00", b["name"], b["amount"], b["amount_usd"])
     if not ctx["bills"]:
         money_row("", "Priced bill", stack["subtotal"], usd.get("subtotal"))
@@ -546,6 +553,21 @@ def pack_workbook(t):
                 f"totals {ccy} {ctx['bill_total_fmt']}.")
         _merge(sm, r, 1, last, warn, size=9, color=_AMBER)
         r += 1
+    for p in parts:
+        # each BOQ's own summary: its bills, and the total carried above
+        r += 1
+        _merge(sm, r, 1, last, f"{p['name']} — Summary", bold=True, size=11,
+               color=_WHITE, fill=pal["band"], align=_LEFT)
+        r += 1
+        for i, h in enumerate(["Bill no."] + heads[1:], start=1):
+            _put(sm, r, i, h, bold=True, size=9, color=_WHITE,
+                 fill=pal["head"], align=_CENTER, border=True)
+        r += 1
+        for b in p["bills"]:
+            money_row(f"{b['pno']}.00", b["name"], b["amount"],
+                      b["amount_usd"])
+        money_row("", f"Total — {p['name']}", p["amount"], p["amount_usd"],
+                  bold=True, fill=pal["soft"])
     _page(sm, footer=ident)
 
     # -- terms
@@ -567,11 +589,35 @@ def pack_workbook(t):
     if ctx.get("ve"):
         _ve_sheet(book, ctx["ve"], pal, ident)
 
-    # -- the bill, live
-    if boq is not None:
+    # -- the bill, live: one sheet, or one for each BOQ of a divided bill
+    if boq is not None and parts:
+        lines = list(boq.items.all().order_by("sort_order", "id"))
+        used = set()
+        for p in parts:
+            _bill_sheet(book, ctx, t, boq, rate, pal, ident,
+                        _heading_text, _is_note, line_money,
+                        items=[i for i in lines if i.package_id == p["id"]],
+                        sheet=_sheet_name(p["name"], used),
+                        title=f"Bill of Quantities — {p['name']}",
+                        totals=[p["amount"], p["amount_usd"]])
+    elif boq is not None:
         _bill_sheet(book, ctx, t, boq, rate, pal, ident,
                     _heading_text, _is_note, line_money)
     return book.to_bytes()
+
+
+def _sheet_name(name, used):
+    """A sheet name Excel accepts for a BOQ: none of its seven forbidden
+    characters, 31 at most, and not one already taken."""
+    base = "".join(" " if ch in "[]:*?/\\" else ch for ch in name).strip()
+    base = base.strip("'")[:31] or "BOQ"
+    out, n = base, 1
+    while out.lower() in used:
+        n += 1
+        tail = f" ({n})"
+        out = base[:31 - len(tail)] + tail
+    used.add(out.lower())
+    return out
 
 
 def _ve_sheet(book, ve, pal, ident):
@@ -647,14 +693,18 @@ def _ve_sheet(book, ve, pal, ident):
 
 
 def _bill_sheet(book, ctx, t, boq, rate, pal, ident, heading_text, is_note,
-                line_money):
+                line_money, items=None, sheet="Bill of Quantities",
+                title="Bill of Quantities", totals=None):
     """The priced bill. Quantity and rate are figures; every amount is
     quantity × rate and the total their sum, so a quantity changed in the
-    client's workings carries through."""
+    client's workings carries through. `items`, `sheet`, `title` and
+    `totals` make it the sheet of one BOQ of a divided bill."""
     split = bool(boq.split_rates)
     dual = rate is not None
     ccy = t.currency
-    ws = book.wb.create_sheet("Bill of Quantities")
+    ws = book.wb.create_sheet(sheet)
+    if items is None:
+        items = boq.items.all().order_by("sort_order", "id")
 
     # Item | Description | Unit | Qty | then, per currency, its rate
     # column(s) and its amount.
@@ -671,7 +721,7 @@ def _bill_sheet(book, ctx, t, boq, rate, pal, ident, heading_text, is_note,
     last = len(cols)
     _widths(ws, [w for _, w in cols])
 
-    _merge(ws, 1, 1, last, "Bill of Quantities", bold=True, size=13,
+    _merge(ws, 1, 1, last, title, bold=True, size=13,
            color=_WHITE, fill=pal["head"], align=_LEFT)
     ws.row_dimensions[1].height = 24
     _merge(ws, 2, 1, last, ident + "  ·  " + (
@@ -686,7 +736,7 @@ def _bill_sheet(book, ctx, t, boq, rate, pal, ident, heading_text, is_note,
     ws.freeze_panes = ws.cell(row=head + 1, column=1)
 
     r = first_row = head + 1
-    for it in boq.items.all().order_by("sort_order", "id"):
+    for it in items:
         if it.is_heading and not is_note(it):
             _merge(ws, r, 1, last, heading_text(it), bold=True,
                    color=pal["head"], fill=pal["soft"], align=_LEFT,
@@ -754,10 +804,11 @@ def _bill_sheet(book, ctx, t, boq, rate, pal, ident, heading_text, is_note,
     end = max(r - 1, first_row)
     _merge(ws, r, 1, 4, "Total", bold=True, fill=pal["soft"], border=True,
            align=Alignment(horizontal="right", vertical="center"))
-    totals = [ctx["bill_total"]]
-    if dual:
-        totals.append(sum((b["amount_usd"] for b in ctx["bills"]),
-                          Decimal("0")))
+    if totals is None:
+        totals = [ctx["bill_total"]]
+        if dual:
+            totals.append(sum((b["amount_usd"] for b in ctx["bills"]),
+                              Decimal("0")))
     for i in range(5, last + 1):
         ws.cell(row=r, column=i).border = _BORDER
         ws.cell(row=r, column=i).fill = PatternFill("solid",

@@ -227,11 +227,19 @@
   </div>
 
   <table class="sum">
-    <thead><tr><th style="width:52pt;">Bill no.</th><th>Description</th>
+    <thead><tr><th style="width:52pt;">{% if packages %}BOQ no.{% else %}Bill no.{% endif %}</th><th>Description</th>
       <th class="n" style="width:104pt;">Amount ({{ tender.currency }})</th>
       {% if dual %}<th class="n" style="width:92pt;">Amount (USD)</th>{% endif %}
     </tr></thead>
     <tbody>
+      {% if packages %}
+      {# several BOQs: the grand summary carries each one's total #}
+      {% for p in packages %}
+        <tr><td>{{ p.no }}.00</td><td>{{ p.name }}</td>
+            <td class="n">{{ p.amount_fmt }}</td>
+            {% if dual %}<td class="n">{{ p.usd_fmt }}</td>{% endif %}</tr>
+      {% endfor %}
+      {% else %}
       {% for b in bills %}
         <tr><td>{{ b.no }}.00</td><td>{{ b.name }}</td>
             <td class="n">{{ b.amount_fmt }}</td>
@@ -241,6 +249,7 @@
             <td class="n">{{ stack_fmt.subtotal }}</td>
             {% if dual %}<td class="n">{{ stack_usd_fmt.subtotal }}</td>{% endif %}</tr>
       {% endfor %}
+      {% endif %}
       <tr class="sub"><td></td><td>Sub total</td>
           <td class="n">{{ stack_fmt.subtotal }}</td>
           {% if dual %}<td class="n">{{ stack_usd_fmt.subtotal }}</td>{% endif %}</tr>
@@ -425,8 +434,69 @@
 </div>
 {% endif %}
 
+{# ---- Several BOQs: each with its own summary, then its own bills ---- #}
+{% for p in packages %}
+<div class="page2">
+  <div class="secttitle">{{ p.name }} — Summary</div>
+  <div class="sect-rule"></div>
+  <div class="strap"><span class="mono">{{ ref }}</span> &nbsp;|&nbsp;
+    {{ rev_label }} &nbsp;|&nbsp; BOQ {{ p.no }} of {{ packages|length }}</div>
+  <table class="sum">
+    <thead><tr><th style="width:52pt;">Bill no.</th><th>Description</th>
+      <th class="n" style="width:104pt;">Amount ({{ tender.currency }})</th>
+      {% if dual %}<th class="n" style="width:92pt;">Amount (USD)</th>{% endif %}
+    </tr></thead>
+    <tbody>
+      {% for b in p.bills %}
+        <tr><td>{{ b.pno }}.00</td><td>{{ b.name }}</td>
+            <td class="n">{{ b.amount_fmt }}</td>
+            {% if dual %}<td class="n">{{ b.usd_fmt }}</td>{% endif %}</tr>
+      {% endfor %}
+      <tr class="tot"><td></td><td>Total — {{ p.name }}, carried to the final summary</td>
+          <td class="n">{{ p.amount_fmt }}</td>
+          {% if dual %}<td class="n">{{ p.usd_fmt }}</td>{% endif %}</tr>
+    </tbody>
+  </table>
+</div>
+{% if our_bill %}
+<div class="page2">
+  <div class="secttitle">Bill of Quantities — {{ p.name }}</div>
+  <div class="sect-rule"></div>
+  <div class="strap"><span class="mono">{{ ref }}</span> &nbsp;|&nbsp;
+    {{ rev_label }} &nbsp;|&nbsp; {% if dual %}offered in MVR, with the USD amounts beside them{% else %}all amounts in {{ tender.currency }}{% endif %}</div>
+  <table class="bill{% if bill_compact %} compact{% endif %}">
+    <thead><tr>
+      <th style="width:{% if bill_compact %}24{% else %}30{% endif %}pt;">Item</th><th>Description</th>
+      <th style="width:{% if bill_compact %}26{% else %}34{% endif %}pt;">Unit</th>
+      <th class="n" style="width:{% if bill_compact %}36{% else %}44{% endif %}pt;">Qty</th>
+      {% for h in bill_heads %}
+      <th class="n" style="width:{{ h.width }}pt;">{{ h.label }}</th>
+      {% endfor %}
+    </tr></thead>
+    <tbody>
+      {% for it in p.rows %}
+        {% if it.is_heading %}
+          <tr class="head"><td></td><td colspan="{{ bill_head_span }}">{{ it.section }}</td></tr>
+        {% else %}
+          <tr{% if it.is_note %} class="note"{% endif %}>
+            <td class="mono">{{ it.item_code }}</td>
+            <td>{{ it.description|linebreaksbr }}{% if it.ve_tag %}<span class="vetag">{{ it.ve_tag }}</span>{% endif %}</td>
+            <td>{{ it.unit }}</td>
+            <td class="n">{{ it.qty }}</td>
+            {% for c in it.cells %}<td class="n">{{ c }}</td>{% endfor %}
+          </tr>
+        {% endif %}
+      {% endfor %}
+      <tr class="tot"><td></td><td colspan="4">Total — {{ p.name }}</td>
+          {% for c in p.tot_cells %}<td class="n">{{ c }}</td>{% endfor %}</tr>
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endfor %}
+
 {# ---- The bill, where it is ours to send ---- #}
-{% if our_bill and boq %}
+{% if our_bill and boq and not packages %}
 <div class="page2">
   <div class="secttitle">Bill of Quantities</div>
   <div class="sect-rule"></div>

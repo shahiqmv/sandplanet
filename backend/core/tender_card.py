@@ -263,6 +263,19 @@ def context(t, user=None):
         "grand_total": _money(snap["grand_total"]),
         "priced_on": priced is not None,
         "revisions": revisions(t, snap),
+        # a bill divided into several BOQs: what each comes to and its
+        # markup, in the currency the bill is priced in
+        "packages": [{"name": p["name"],
+                      "amount": _money(p["amount"]) if p["lines"] else "—",
+                      "markup": _pct(p["markup_percent"]),
+                      "who": p["assigned_to"],
+                      "note": ("nothing in it yet" if not p["lines"]
+                               else "priced" if p["priced"]
+                               else "being priced")
+                      + ("" if p["costed_lines"] == p["priced_lines"]
+                         else f" · {p['costed_lines']} of "
+                              f"{p['priced_lines']} lines costed")}
+                     for p in snap["packages"]],
         "steps": steps(t),
         "open_points": open_points(t),
         "terms": terms, "terms_more": terms_more,

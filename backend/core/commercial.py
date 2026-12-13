@@ -166,6 +166,11 @@ def _row_items(boq, rows):
             item._row_id = int(r.get("id")) if r.get("id") else None
         except (TypeError, ValueError):
             item._row_id = None
+        try:
+            item._row_package = (int(r.get("package")) if r.get("package")
+                                 else None)
+        except (TypeError, ValueError):
+            item._row_package = None
         out.append(item)
     return out
 
@@ -176,13 +181,18 @@ ITEM_FIELDS = ("sort_order", "section", "item_code", "description", "unit",
                "labour_markup_percent", "price_note")
 
 
-def _write_items(boq, items):
+def _write_items(boq, items, package=None):
     """Write the editor's lines over the bill's, keeping every line whose id
     came back so what hangs off it (its workings) survives the save. The
     save used to delete and recreate every line — nothing could ever be
     attached to one (owner 2026-09-17)."""
     from .models import BoqItem
-    existing = {i.id: i for i in boq.items.all()}
+    # `package` set = one BOQ of a divided bill is being saved: only its own
+    # lines are the bill being replaced, and a colleague's BOQ is not read,
+    # written or removed.
+    scope = (boq.items.all() if package is None
+             else boq.items.filter(package=package))
+    existing = {i.id: i for i in scope}
     keep = set()
     fresh = []
     for it in items:
@@ -191,6 +201,7 @@ def _write_items(boq, items):
         if cur is None:
             fresh.append(it)
             continue
+        it.package_id = cur.package_id      # a line stays in its BOQ
         for f in ITEM_FIELDS:
             setattr(cur, f, getattr(it, f))
         cur.save(update_fields=list(ITEM_FIELDS))
@@ -200,6 +211,9 @@ def _write_items(boq, items):
         i.delete()
     if fresh:
         BoqItem.objects.bulk_create(fresh)
+
+
+_NO_PACKAGE = object()
 
 
 def bill_groups(items):
@@ -213,13 +227,21 @@ def bill_groups(items):
     summary on screen, so the two can never group a bill differently.
     """
     groups, heading = [], ""
+    pkg, opening = _NO_PACKAGE, False
     for it in items:
+        pid = getattr(it, "package_id", None)
+        if pid != pkg:
+            # A bill divided into several BOQs (FOH, BOH, MEP): each has its
+            # own bills, and "Bill No. 1" of one is not "Bill No. 1" of the
+            # next though they are named alike and sit side by side.
+            pkg, heading, opening = pid, "", True
         if it.is_heading:
             heading = (it.section or it.description or "").strip()
             continue
         name = (it.section or "").strip() or heading or "Works"
-        if not groups or groups[-1][0] != name:
+        if opening or not groups or groups[-1][0] != name:
             groups.append((name, []))
+            opening = False
         groups[-1][1].append(it)
     return groups
 
@@ -231,14 +253,22 @@ def bill_summary(items):
     currency, as its lines read. `first_id` is where the bill starts, so the
     screen can take the reader to it."""
     zero = Decimal("0")
-    return [{"no": no, "name": name, "lines": len(lines),
-             "first_id": lines[0].id,
-             "amount": sum((i.amount or zero for i in lines), zero),
-             "amount_supply": sum((i.amount_supply or zero for i in lines),
-                                  zero),
-             "amount_install": sum((i.amount_install or zero for i in lines),
-                                   zero)}
-            for no, (name, lines) in enumerate(bill_groups(items), 1)]
+    out, no, pkg = [], 0, _NO_PACKAGE
+    for name, lines in bill_groups(items):
+        pid = getattr(lines[0], "package_id", None)
+        if pid != pkg:
+            # each BOQ of a divided bill numbers its own bills from 1
+            pkg, no = pid, 0
+        no += 1
+        out.append({
+            "no": no, "name": name, "lines": len(lines), "package": pid,
+            "first_id": lines[0].id,
+            "amount": sum((i.amount or zero for i in lines), zero),
+            "amount_supply": sum((i.amount_supply or zero for i in lines),
+                                 zero),
+            "amount_install": sum((i.amount_install or zero for i in lines),
+                                  zero)})
+    return out
 
 
 def cost_summary(items):
@@ -313,17 +343,54 @@ def owner_key(owner):
             else {"project": owner})
 
 
-def set_boq_items(owner, rows, actor):
+def renumber(boq):
+    """One running order over the whole bill, BOQ by BOQ.
+
+    Everything that reads a bill reads it by `sort_order`. On a bill divided
+    into several BOQs each is saved on its own and numbers its lines from 0,
+    so after a save the order is laid out again: the BOQs in their order,
+    each one's lines in the order they were saved in."""
+    from .models import BoqItem
+    place = {pid: n for n, pid in enumerate(
+        boq.packages.values_list("id", flat=True))}
+    rows = sorted(boq.items.only("id", "sort_order", "package_id"),
+                  key=lambda i: (place.get(i.package_id, -1), i.sort_order,
+                                 i.id))
+    moved = []
+    for n, it in enumerate(rows):
+        if it.sort_order != n:
+            it.sort_order = n
+            moved.append(it)
+    if moved:
+        BoqItem.objects.bulk_update(moved, ["sort_order"], batch_size=500)
+
+
+@transaction.atomic
+def set_boq_items(owner, rows, actor, package=None):
     """Replace the BOQ's lines. Creates the BOQ on first save; blocked once
     it's locked (a claim has started). Records whether the schedule prices
     supply and installation separately. `owner` is a Project or a Tender.
-    Returns (boq, error)."""
-    from .models import Boq
+    On a bill divided into several BOQs `package` names the one being saved,
+    and only its lines are replaced. Returns (boq, error)."""
+    from .models import Boq, Tender
     from .models import ProgressClaimItem
     boq, _ = Boq.objects.get_or_create(
         **owner_key(owner), defaults={"created_by": actor})
+    # Two people may save two BOQs of one bill in the same second; the
+    # running order is laid out again after each, so they take turns.
+    Boq.objects.select_for_update().filter(pk=boq.pk).first()
     if boq.is_locked:
         return None, "The BOQ is locked — a claim has already started."
+    pkgs = list(boq.packages.all())
+    if package is not None and package.boq_id != boq.id:
+        return None, "That BOQ is not part of this bill."
+    if pkgs and package is None and isinstance(owner, Tender):
+        # A screen opened before the bill was divided still holds every line
+        # and would write them all back over whatever colleagues have since
+        # priced in the other BOQs.
+        return None, ("This bill is divided into separate BOQs now — say "
+                      "which one these lines belong to. Reload the page and "
+                      "open the BOQ you are pricing.")
     # Saving replaces every line, so anything already claimed against would be
     # destroyed — and was: a re-save of the 17 Pools BOQ took the valued lines
     # off a PAID and a CERTIFIED claim without a word (owner 2026-08-15).
@@ -342,11 +409,29 @@ def set_boq_items(owner, rows, actor):
               "claim is only a draft, delete it first and re-create it "
               "after.")
     items = _row_items(boq, rows)
+    if package is not None:
+        for i in items:
+            i.package_id = package.id
+    elif pkgs:
+        # The whole of a divided bill saved at once (a project's bill after
+        # award): a new line belongs to the BOQ it says, or else to the BOQ
+        # of the line above it.
+        own = {p.id for p in pkgs}
+        held = dict(boq.items.values_list("id", "package_id"))
+        last = pkgs[0].id
+        for i in items:
+            said = (held.get(getattr(i, "_row_id", None))
+                    or getattr(i, "_row_package", None))
+            last = said if said in own else last
+            i.package_id = last
     # A bill is Supply + Install only when some line actually carries a
     # labour rate. A 0 typed into Labour on an N/A line (TDR-FAR-001) used to
     # flip the whole offer to two columns; a zero is no labour (owner
     # 2026-09-17). A line with labour typed and blanked again is cleared too.
-    split = any(i.rate_install for i in items)
+    # The other BOQs of a divided bill count: it is one offer, in one layout.
+    split = any(i.rate_install for i in items) or (
+        package is not None and boq.items.exclude(package=package)
+        .exclude(rate_install__isnull=True).exclude(rate_install=0).exists())
     if not split:
         for i in items:
             i.rate_install = None
@@ -358,7 +443,9 @@ def set_boq_items(owner, rows, actor):
         boq.categories.all().delete()
         boq.mode = Boq.Mode.CONVENTIONAL
         fields.append("mode")
-    _write_items(boq, items)
+    _write_items(boq, items, package)
+    if pkgs:
+        renumber(boq)
     if boq.split_rates != split:
         boq.split_rates = split
         fields.append("split_rates")
@@ -367,17 +454,17 @@ def set_boq_items(owner, rows, actor):
     # The audit names whichever owner it was saved against — a tender's bill
     # is not a project's, and filing it under "project" would put an offer we
     # have not won into a project's history.
-    from .models import Tender
     entity = "tender" if isinstance(owner, Tender) else "project"
-    audit(entity, owner.id, "BOQ_SAVED", actor=actor,
-          detail={"items": len(items), "total": str(boq.total),
-                  "split": split})
+    detail = {"items": len(items), "total": str(boq.total), "split": split}
+    if package is not None:
+        detail["boq"] = package.name
+    audit(entity, owner.id, "BOQ_SAVED", actor=actor, detail=detail)
     return boq, None
 
 
-def import_boq_rows(owner, rows, actor):
+def import_boq_rows(owner, rows, actor, package=None):
     """Import BOQ rows (already parsed from the uploaded sheet)."""
-    return set_boq_items(owner, rows, actor)
+    return set_boq_items(owner, rows, actor, package)
 
 
 def set_boq_lock(project, locked, actor):

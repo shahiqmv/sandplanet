@@ -1017,6 +1017,61 @@ function Kept({ t, r }) {
   );
 }
 
+/* An offer of several BOQs (FOH, BOH, MEP): what each comes to, what it is
+ * expected to cost and who priced it — so the approver can see where the
+ * money and the margin sit (owner 2026-12-13). In the currency the bill is
+ * priced in; the discount, provisional sums and GST are the whole offer's. */
+function SnapshotBoqs({ rows, cur }) {
+  const n = { textAlign: "right", fontVariantNumeric: "tabular-nums",
+              whiteSpace: "nowrap", padding: "3px 8px" };
+  const l = { textAlign: "left", padding: "3px 8px" };
+  const total = rows.reduce((a, r) => a + Number(r.amount || 0), 0);
+  return (
+    <div style={{ marginTop: 10 }}>
+      <div style={{ fontSize: 11, color: "var(--muted)",
+                    textTransform: "uppercase", letterSpacing: 0.3 }}>
+        BOQs in this offer · {cur}</div>
+      <table style={{ borderCollapse: "collapse", fontSize: 12.5,
+                      marginTop: 4 }}>
+        <thead>
+          <tr style={{ color: "var(--muted)", fontSize: 11.5 }}>
+            <th style={l}>BOQ</th><th style={n}>Bills</th>
+            <th style={n}>Amount</th><th style={n}>Share</th>
+            <th style={n}>Est. cost</th><th style={n}>Markup</th>
+            <th style={l}>Priced by</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((r) => (
+            <tr key={r.id} style={{ borderTop: "1px solid var(--sp-border, #d8e1e8)" }}>
+              <td style={{ ...l, fontWeight: 600 }}>{r.name}</td>
+              <td style={n}>{r.bills}</td>
+              <td style={n}>{r.lines ? money(r.amount, cur) : "—"}</td>
+              <td style={n}>{total > 0 && Number(r.amount)
+                ? `${(Number(r.amount) / total * 100).toFixed(1)}%` : "—"}</td>
+              <td style={n}
+                  title={r.costed_lines < r.priced_lines
+                    ? `${r.costed_lines} of ${r.priced_lines} lines costed` : ""}>
+                {Number(r.estimated_cost) ? money(r.estimated_cost, cur) : "—"}
+                {r.costed_lines < r.priced_lines ? " *" : ""}</td>
+              <td style={{ ...n, fontWeight: 600,
+                           color: r.markup_percent == null ? "var(--muted)"
+                             : Number(r.markup_percent) < 0 ? "#c0392b"
+                             : Number(r.markup_percent) < 10 ? "#8a6d00"
+                             : "#1a7f37" }}>
+                {r.markup_percent == null ? "—"
+                  : `${Number(r.markup_percent).toFixed(1)}%`}</td>
+              <td style={l}>
+                {r.assigned_to || "—"}{" "}
+                {!r.lines ? <Chip tone="alert">Empty</Chip>
+                  : r.priced ? <Chip tone="ok">Priced</Chip>
+                  : <Chip tone="info">Being priced</Chip>}</td>
+            </tr>))}
+        </tbody>
+      </table>
+    </div>);
+}
+
 /* The one-screen picture the Director and the signatory review before
  * approving: what is offered, what it is expected to cost (from the bill's
  * Cost column), the markup, the money the client sees, the terms, and how
@@ -1105,6 +1160,8 @@ function Snapshot({ t, can, act, busy }) {
         <div style={{ fontSize: 12, marginTop: 8 }}>
           <span style={{ color: "var(--muted)" }}>Payment terms: </span>
           {s.payment_terms}</div>)}
+      {s.packages?.length > 0 && (
+        <SnapshotBoqs rows={s.packages} cur={s.cost_currency || cur} />)}
       {s.ve && <VeSnapshot v={s.ve} cur={cur} />}
       {can && t.status === "DRAFT" && s.priced_lines > s.costed_lines && (
         <BackCost t={t} act={act} busy={busy} left={s.priced_lines - s.costed_lines} />)}

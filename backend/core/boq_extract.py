@@ -404,7 +404,7 @@ def _owner_key(owner):
 STALE_MINUTES = 30      # a read still "running" after this long died with its worker
 
 
-def run_import(owner, upload, actor, background=True):
+def run_import(owner, upload, actor, background=True, package=None):
     """Read an uploaded BOQ file into a BoqImport and extract it.
 
     The file is read here (seconds); the model extraction runs in a
@@ -426,7 +426,8 @@ def run_import(owner, upload, actor, background=True):
     else:
         return None, "Upload a BOQ as a PDF or an Excel (.xlsx) file."
     imp = BoqImport.objects.create(
-        **_owner_key(owner), source=source, status=BoqImport.Status.RUNNING,
+        **_owner_key(owner), package=package, source=source,
+        status=BoqImport.Status.RUNNING,
         filename=getattr(upload, "name", "") or "",
         meta={"page_count": len(pages),
               "currency": pricing_currency(owner)}, created_by=actor)
@@ -502,8 +503,9 @@ def commit(boq_import, actor):
     from .models import BoqImport
     if boq_import.status == BoqImport.Status.COMMITTED:
         return None, "This import has already been loaded into the BOQ."
+    # a capture read for one BOQ of a divided bill is loaded into that one
     boq, msg = commercial.import_boq_rows(
-        boq_import.owner, boq_import.rows, actor)
+        boq_import.owner, boq_import.rows, actor, boq_import.package)
     if msg:
         return None, msg
     boq_import.status = BoqImport.Status.COMMITTED
@@ -526,4 +528,7 @@ def import_payload(boq_import):
         "rate_mode": boq_import.rate_mode, "rows": rows,
         "warning_count": warn_count, "meta": boq_import.meta,
         "error": boq_import.error,
+        "package": boq_import.package_id,
+        "package_name": (boq_import.package.name if boq_import.package_id
+                         else ""),
     }

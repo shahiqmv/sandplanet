@@ -378,6 +378,27 @@ def _boq_target(request, pk, writing):
     return t, None
 
 
+def _package(request, t, needed=False):
+    """(package, error): the BOQ a request names, on a bill divided into
+    several (FOH, BOH, MEP). None where it names none. `needed` — the
+    request writes lines, so on a divided bill it must say where they go."""
+    from . import boq_packages
+    boq = svc.boq_for(t)
+    raw = request.GET.get("package") or request.data.get("package")
+    if raw:
+        pkg = boq_packages.find(boq, raw)
+        if pkg is None:
+            return None, Response(
+                {"detail": "That BOQ is not on this tender's bill."},
+                status=404)
+        return pkg, None
+    if needed and boq is not None and boq.packages.exists():
+        return None, Response(
+            {"detail": "This bill is divided into separate BOQs — open the "
+                       "one these lines belong to first."}, status=400)
+    return None, None
+
+
 @api_view(["GET"])
 @permission_classes([IsAuthenticated])
 def tender_boq(request, pk):
@@ -387,7 +408,65 @@ def tender_boq(request, pk):
     t, err = _boq_target(request, pk, writing=False)
     if err:
         return err
-    return Response(_boq_payload(t))
+    pkg, err = _package(request, t)
+    if err:
+        return err
+    return Response(_boq_payload(t, pkg))
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def tender_boq_packages(request, pk):
+    """Add a BOQ to the tender's bill (the first takes the lines already
+    there), or put the BOQs in a new order."""
+    from . import boq_packages
+    from .views_commercial import _boq_payload
+    t, err = _boq_target(request, pk, writing=True)
+    if err:
+        return err
+    if "order" in request.data:
+        boq = svc.boq_for(t)
+        if boq is None:
+            return Response({"detail": "This tender has no bill yet."},
+                            status=400)
+        msg = boq_packages.reorder(boq, request.data.get("order"),
+                                   request.user)
+        if msg:
+            return Response({"detail": msg}, status=400)
+        pkg, _e = _package(request, t)
+        return Response(_boq_payload(t, pkg))
+    pkg, msg = boq_packages.add(t, request.data, request.user)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    t.refresh_from_db()
+    return Response(_boq_payload(t, pkg), status=201)
+
+
+@api_view(["PUT", "POST"])
+@permission_classes([IsAuthenticated])
+def tender_boq_package(request, pk, package_id):
+    """PUT renames a BOQ, says who prices it or marks it priced. POST takes
+    it off the bill, with what becomes of its lines."""
+    from . import boq_packages
+    from .views_commercial import _boq_payload
+    t, err = _boq_target(request, pk, writing=True)
+    if err:
+        return err
+    pkg = boq_packages.find(svc.boq_for(t), package_id)
+    if pkg is None:
+        return Response({"detail": "That BOQ is not on this tender's bill."},
+                        status=404)
+    if request.method == "PUT":
+        msg = boq_packages.edit(pkg, request.data, request.user)
+        if msg:
+            return Response({"detail": msg}, status=400)
+        return Response(_boq_payload(t, pkg))
+    msg = boq_packages.remove(pkg, request.data, request.user)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    t.refresh_from_db()
+    into = boq_packages.find(svc.boq_for(t), request.data.get("into"))
+    return Response(_boq_payload(t, into))
 
 
 @api_view(["POST"])
@@ -398,12 +477,15 @@ def tender_boq_save(request, pk):
     t, err = _boq_target(request, pk, writing=True)
     if err:
         return err
+    pkg, err = _package(request, t, needed=True)
+    if err:
+        return err
     _boq, msg = commercial.set_boq_items(t, request.data.get("rows") or [],
-                                         request.user)
+                                         request.user, pkg)
     if msg:
         return Response({"detail": msg}, status=400)
     t.refresh_from_db()
-    return Response(_boq_payload(t))
+    return Response(_boq_payload(t, pkg))
 
 
 @api_view(["GET", "POST"])
@@ -474,7 +556,7 @@ def tender_boq_item_workings(request, pk, item_id):
         return Response({"detail": msg}, status=400)
     item.refresh_from_db()
     return Response({"working": commercial.workings_payload(item),
-                     "boq": _boq_payload(t)})
+                     "boq": _boq_payload(t, item.package)})
 
 
 @api_view(["GET"])
@@ -498,11 +580,15 @@ def tender_boq_capture(request, pk):
     t, err = _boq_target(request, pk, writing=True)
     if err:
         return err
+    pkg, err = _package(request, t, needed=True)
+    if err:
+        return err
     upload = request.FILES.get("file")
     if upload is None:
         return Response({"detail": "Attach the bill to read."}, status=400)
     try:
-        imp, msg = boq_extract.run_import(t, upload, request.user)
+        imp, msg = boq_extract.run_import(t, upload, request.user,
+                                          package=pkg)
     except boq_extract.ExtractionError as e:
         return Response({"detail": str(e)}, status=400)
     except Exception as e:               # surface the reason, never a bare 500
@@ -526,7 +612,12 @@ def tender_boq_draft(request, pk):
     t, err = _boq_target(request, pk, writing=False)
     if err:
         return err
-    imp = boq_extract.latest_import(tender=t)
+    pkg, err = _package(request, t)
+    if err:
+        return err
+    # each BOQ of a divided bill has its own capture waiting for review
+    imp = (boq_extract.latest_import(tender=t, package=pkg) if pkg is not None
+           else boq_extract.latest_import(tender=t))
     return Response(boq_extract.import_payload(imp) if imp else None)
 
 
@@ -944,14 +1035,17 @@ def tender_boq_import(request, pk):
     if not upload:
         return Response({"detail": "Attach the filled BOQ Excel (.xlsx)."},
                         status=400)
+    pkg, err = _package(request, t, needed=True)
+    if err:
+        return err
     rows, msg = commercial.rows_from_xlsx(upload)
     if msg:
         return Response({"detail": msg}, status=400)
-    _boq, msg = commercial.import_boq_rows(t, rows, request.user)
+    _boq, msg = commercial.import_boq_rows(t, rows, request.user, pkg)
     if msg:
         return Response({"detail": msg}, status=400)
     t.refresh_from_db()
-    return Response(_boq_payload(t))
+    return Response(_boq_payload(t, pkg))
 
 
 # ---- tender documents --------------------------------------------------
