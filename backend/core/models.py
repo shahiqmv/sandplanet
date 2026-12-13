@@ -5420,6 +5420,11 @@ class VariationItem(models.Model):
     rate_install = models.DecimalField(max_digits=14, decimal_places=3,
                                        null=True, blank=True)
     is_heading = models.BooleanField(default=False)
+    # The QS's note against the line — where the rate comes from, what it
+    # allows for (owner 2026-12-13). It is the Employer's to read as well:
+    # it prints on the variation order. It is not part of the price, so it
+    # can be written or corrected at any stage without touching an approval.
+    remarks = models.TextField(blank=True)
 
     class Meta:
         ordering = ["sort_order", "id"]

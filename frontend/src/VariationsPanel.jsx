@@ -427,18 +427,36 @@ function VariationEditor({ projectId, variation, defaultBilling, onDone }) {
   const [kind, setKind] = useState(variation?.kind || "ADDITION");
   const [bill, setBill] = useState(defaultBilling || "CLAIM");
   const blank = () => ({ section: "", item_code: "", description: "",
-    unit: "", qty: "", rate_supply: "", rate_install: "", is_heading: false });
+    unit: "", qty: "", rate_supply: "", rate_install: "", is_heading: false,
+    remarks: "" });
+  const fromItem = (i) => ({ id: i.id, section: i.section,
+    item_code: i.item_code, description: i.description, unit: i.unit,
+    qty: i.qty ?? "", rate_supply: i.rate_supply ?? "",
+    rate_install: i.rate_install ?? "", is_heading: i.is_heading,
+    remarks: i.remarks || "" });
+  // the lines as they were opened, to tell a change of remarks from a
+  // change to the variation itself
+  const [opened] = useState(() => (variation?.items || []).map(fromItem));
   const [rows, setRows] = useState(
-    variation?.items?.length
-      ? variation.items.map((i) => ({ section: i.section,
-          item_code: i.item_code, description: i.description, unit: i.unit,
-          qty: i.qty ?? "", rate_supply: i.rate_supply ?? "",
-          rate_install: i.rate_install ?? "", is_heading: i.is_heading }))
-      : [blank()]);
+    opened.length ? opened.map((r) => ({ ...r })) : [blank()]);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const set = (i, k, v) =>
     setRows(rows.map((r, j) => j === i ? { ...r, [k]: v } : r));
+
+  const PRICED = ["section", "item_code", "description", "unit", "qty",
+    "rate_supply", "rate_install", "is_heading"];
+  const headChanged = !isNew && (title !== (variation.title || "")
+    || kind !== variation.kind);
+  const linesChanged = isNew || rows.length !== opened.length
+    || rows.some((r, i) => r.id !== opened[i].id
+      || PRICED.some((k) => String(r[k] ?? "") !== String(opened[i][k] ?? "")));
+  const remarksChanged = !linesChanged
+    && rows.some((r, i) => r.remarks !== opened[i].remarks);
+  // An approved or issued variation goes back to draft when its lines or
+  // heading change — not when a remark does.
+  const reopens = !isNew && variation.status !== "DRAFT"
+    && (linesChanged || headChanged);
 
   async function save() {
     setError(null); setBusy(true);
@@ -448,11 +466,22 @@ function VariationEditor({ projectId, variation, defaultBilling, onDone }) {
           { method: "POST", body: { title, kind, rows,
               billing: kind === "OMISSION" ? "CLAIM" : bill } });
         onDone(d);
+      } else if (!linesChanged && !headChanged) {
+        // remarks only: the figures and the approval stay as they are
+        if (!remarksChanged) { onDone(null); return; }
+        const d = await api(`/variations/${variation.id}/remarks`,
+          { method: "POST", body: { remarks: rows.map((r) => (
+              { id: r.id, remarks: r.remarks })) } });
+        onDone(d);
       } else {
-        await api(`/variations/${variation.id}/meta`,
-          { method: "POST", body: { title, kind } });
-        const d = await api(`/variations/${variation.id}/items`,
+        // The lines first: on a variation past draft that is what returns
+        // it to draft, and its heading can only be changed in draft.
+        let d = await api(`/variations/${variation.id}/items`,
           { method: "POST", body: { rows } });
+        if (headChanged) {
+          d = await api(`/variations/${variation.id}/meta`,
+            { method: "POST", body: { title, kind } });
+        }
         onDone(d);
       }
     } catch (e) { setError(e.message); setBusy(false); }
@@ -464,10 +493,15 @@ function VariationEditor({ projectId, variation, defaultBilling, onDone }) {
                     alignItems: "center", marginBottom: 8 }}>
         <strong style={{ fontSize: 13, color: "var(--navy)" }}>
           {isNew ? "New variation" : `Edit ${variation.ref}`}</strong>
-        {variation?.status === "APPROVED" && (
-          <span style={{ fontSize: 12, color: "#8a6d00" }}>
-            ⚠ Saving changes sends this VO back through approval — it leaves
-            the revised contract sum until re-approved.</span>)}
+        {!isNew && variation.status !== "DRAFT" && (
+          <span style={{ fontSize: 12, color: reopens ? "#8a6d00"
+                                                      : "var(--muted)" }}>
+            {reopens
+              ? "⚠ Saving this change sends the VO back to draft and through "
+                + "approval again — it leaves the revised contract sum until "
+                + "re-approved."
+              : "Remarks can be changed at any stage. Changing a line or "
+                + "the title sends the VO back through approval."}</span>)}
         <input placeholder="Title (e.g. Extra coping stone)" value={title}
                onChange={(e) => setTitle(e.target.value)}
                style={{ ...inputStyle, flex: "1 1 240px" }} />
@@ -491,7 +525,8 @@ function VariationEditor({ projectId, variation, defaultBilling, onDone }) {
       <div style={{ overflowX: "auto" }}>
         <table style={{ borderCollapse: "collapse", fontSize: 12 }}>
           <thead><tr>
-            {["", "Code", "Description", "Unit", "Qty", "Material", "Labour", ""]
+            {["", "Code", "Description", "Unit", "Qty", "Material", "Labour",
+              "Remarks — printed on the VO", ""]
               .map((h, i) => <th key={i} style={th}>{h}</th>)}
           </tr></thead>
           <tbody>
@@ -516,6 +551,10 @@ function VariationEditor({ projectId, variation, defaultBilling, onDone }) {
                 <td style={td}><input value={r.rate_install} type="number"
                   style={cell(76)} disabled={r.is_heading}
                   onChange={(e) => set(i, "rate_install", e.target.value)} /></td>
+                <td style={td}><input value={r.remarks} style={cell(260)}
+                  placeholder="Price reference, note"
+                  title="Where the rate comes from, or any note on the line. The Employer sees it on the VO."
+                  onChange={(e) => set(i, "remarks", e.target.value)} /></td>
                 <td style={td}>
                   <button style={{ ...ghostButton, color: "#c0392b",
                                    padding: "2px 8px" }}

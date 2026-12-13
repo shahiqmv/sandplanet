@@ -689,6 +689,8 @@ urlpatterns = [
          name="variation-create"),
     path("variations/<int:pk>/items", commercial.variation_items,
          name="variation-items"),
+    path("variations/<int:pk>/remarks", commercial.variation_remarks,
+         name="variation-remarks"),
     path("variations/<int:pk>/meta", commercial.variation_meta,
          name="variation-meta"),
     path("variations/<int:pk>/status", commercial.variation_status,

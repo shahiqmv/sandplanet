@@ -26,6 +26,8 @@
   table.vo tr.grand td { background: #BFD3E3; font-weight: 800; color: {% brand "heading" %};
                          font-size: 8.8pt; }
   table.vo tbody tr { page-break-inside: avoid; }
+  table.vo thead th.rem { width: 34mm; text-align: left; }
+  table.vo td.rem { width: 34mm; font-size: 7.6pt; color: #3d4f5c; }
   .wf td { font-size: 9pt; }
   .wf .amt { text-align: right; font-family: 'Courier New', monospace;
              width: 38mm; }
@@ -66,10 +68,11 @@
     <th class="l">Unit</th><th>Qty</th>
     {% if split %}<th>Material</th><th>Labour</th>{% else %}<th>Rate</th>{% endif %}
     <th>Amount</th>
+    {% if has_remarks %}<th class="rem">Remarks</th>{% endif %}
   </tr></thead>
   <tbody>
     {% for s in sections %}
-    {% if s.section %}<tr class="sec"><td colspan="{{ cols }}">{{ s.section }}</td></tr>{% endif %}
+    {% if s.section %}<tr class="sec"><td colspan="{% if has_remarks %}{{ cols|add:"1" }}{% else %}{{ cols }}{% endif %}">{{ s.section }}</td></tr>{% endif %}
     {% for ln in s.lines %}
     <tr{% if ln.is_heading %} class="head"{% endif %}>
       <td class="code">{{ ln.item.item_code }}</td>
@@ -87,16 +90,17 @@
       {% endif %}
       <td class="num">{{ ln.amount }}</td>
       {% endif %}
+      {% if has_remarks %}<td class="rem">{{ ln.remarks|linebreaksbr }}</td>{% endif %}
     </tr>
     {% endfor %}
     {% if s.section %}
     <tr class="sub"><td colspan="{{ cols|add:"-1" }}">{{ s.section }} — subtotal</td>
-        <td class="num">{{ s.total_f }}</td></tr>
+        <td class="num">{{ s.total_f }}</td>{% if has_remarks %}<td></td>{% endif %}</tr>
     {% endif %}
     {% endfor %}
     <tr class="grand">
       <td colspan="{{ cols|add:"-1" }}">Total — {{ kind_label|lower }}</td>
-      <td class="num">{{ gross_f }}</td></tr>
+      <td class="num">{{ gross_f }}</td>{% if has_remarks %}<td></td>{% endif %}</tr>
   </tbody>
 </table>
 

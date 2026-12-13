@@ -56,6 +56,11 @@ def build_variation_xlsx(v):
                else [("Rate", 14)])
             + [("Amount", 16)])
     last = len(cols)
+    # Remarks sit to the right of the priced table, outside it: every band,
+    # subtotal and SUM below is built on `last`, the Amount column, and a
+    # note beside a line is not part of the arithmetic (owner 2026-12-13).
+    rem_col = last + 1
+    ws.column_dimensions[get_column_letter(rem_col)].width = 40
     last_letter = get_column_letter(last)
     amt_letter = last_letter
     qty_letter = get_column_letter(4)
@@ -119,6 +124,11 @@ def build_variation_xlsx(v):
         c.fill = PatternFill("solid", fgColor=_NAVY)
         c.alignment = _CENTER
         c.border = _BORDER
+    c = ws.cell(row=head, column=rem_col, value="Remarks")
+    c.font = Font(bold=True, size=10, color=_WHITE)
+    c.fill = PatternFill("solid", fgColor=_NAVY)
+    c.alignment = _CENTER
+    c.border = _BORDER
     ws.row_dimensions[head].height = 22
     ws.freeze_panes = ws.cell(row=head + 1, column=1)
     r += 1
@@ -175,6 +185,9 @@ def build_variation_xlsx(v):
                 line_rows.append(r)
             for i in range(1, last + 1):
                 ws.cell(row=r, column=i).border = _BORDER
+            rem = ws.cell(row=r, column=rem_col, value=ln["remarks"] or None)
+            rem.alignment = _LEFT_TOP
+            rem.border = _BORDER
             r += 1
         if not show_subtotals:
             continue

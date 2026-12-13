@@ -443,7 +443,8 @@ class VariationItemSerializer(serializers.ModelSerializer):
         model = VariationItem
         fields = ["id", "sort_order", "section", "item_code", "description",
                   "unit", "qty", "rate_supply", "rate_install", "rate_total",
-                  "is_heading", "amount", "amount_supply", "amount_install"]
+                  "is_heading", "remarks", "amount", "amount_supply",
+                  "amount_install"]
 
 
 class VariationSerializer(serializers.ModelSerializer):
@@ -550,6 +551,20 @@ def variation_items(request, pk):
                                             request.user)
     if msg:
         return Response({"detail": msg}, status=400)
+    return Response(_variations_payload(v.project))
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def variation_remarks(request, pk):
+    """Remarks only — at any stage, without reopening the variation."""
+    v, err = _get_variation(request, pk)
+    if err:
+        return err
+    if (bad := _require_editor(request)):
+        return bad
+    commercial.set_variation_remarks(v, request.data.get("remarks") or [],
+                                     request.user)
     return Response(_variations_payload(v.project))
 
 

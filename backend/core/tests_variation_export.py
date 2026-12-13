@@ -56,6 +56,16 @@ def _load(v):
     return load_workbook(buf).active
 
 
+def _amount_col(ws):
+    """The Amount column's letter. It was the sheet's last column until the
+    Remarks column was put beside the table (2026-12-13)."""
+    for row in ws.iter_rows():
+        for c in row:
+            if c.value == "Amount":
+                return get_column_letter(c.column)
+    raise AssertionError("no Amount column")
+
+
 def _find(ws, text):
     """Row number whose first cell starts with `text` (headers are merged)."""
     for row in ws.iter_rows():
@@ -94,7 +104,7 @@ class VariationWorkingCopyTests(_VariationBase):
         v = Variation.objects.get(pk=self._create("ADDITION")["id"])
         ws = _load(v)
         sh = _Sheet(ws)
-        col = get_column_letter(ws.max_column)
+        col = _amount_col(ws)
         gross_row = _find(ws, "Gross value of this variation")
         self.assertEqual(sh.value(f"{col}{gross_row}"), v.gross)
         self.assertEqual(v.gross, Decimal("1400"))      # 40 × (25 + 10)
@@ -103,7 +113,7 @@ class VariationWorkingCopyTests(_VariationBase):
         """The whole reason this is a spreadsheet and not a PDF."""
         v = Variation.objects.get(pk=self._create("ADDITION")["id"])
         ws = _load(v)
-        col = get_column_letter(ws.max_column)
+        col = _amount_col(ws)
         gross_row = _find(ws, "Gross value of this variation")
         result_row = _find(ws, "Resulting contract sum")
         self.assertEqual(_Sheet(ws).value(f"{col}{result_row}"),
@@ -123,7 +133,7 @@ class VariationWorkingCopyTests(_VariationBase):
         arithmetic — so the formula carries it."""
         v = Variation.objects.get(pk=self._create("OMISSION")["id"])
         ws = _load(v)
-        col = get_column_letter(ws.max_column)
+        col = _amount_col(ws)
         gross_row = _find(ws, "Gross value of this variation")
         result_row = _find(ws, "Resulting contract sum")
         sh = _Sheet(ws)
@@ -219,7 +229,7 @@ class SectionedVariationTests(_VariationBase):
     def test_subtotals_appear_and_add_up(self):
         v = self._sectioned()
         ws = _load(v)
-        col = get_column_letter(ws.max_column)
+        col = _amount_col(ws)
         sh = _Sheet(ws)
         self.assertEqual(sh.value(f"{col}{_find(ws, 'Subtotal · A')}"),
                          Decimal("1400"))
@@ -236,7 +246,7 @@ class SectionedVariationTests(_VariationBase):
         ws = _load(v)
         row = next(c.row for r in ws.iter_rows() for c in r
                    if c.value == "Stone coping")
-        for letter in ("C", "D", "E", get_column_letter(ws.max_column)):
+        for letter in ("C", "D", "E", _amount_col(ws)):
             self.assertIsNone(ws[f"{letter}{row}"].value)
 
     def test_a_flat_variation_has_no_subtotal_row(self):
@@ -247,6 +257,6 @@ class SectionedVariationTests(_VariationBase):
         self.assertNotIn("Subtotal", text)
         self.assertEqual(
             _Sheet(ws).value(
-                f"{get_column_letter(ws.max_column)}"
+                f"{_amount_col(ws)}"
                 f"{_find(ws, 'Gross value of this variation')}"),
             v.gross)

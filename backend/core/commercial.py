@@ -460,7 +460,8 @@ def _variation_items(variation, rows):
         out.append(VariationItem(
             variation=variation, sort_order=i, section=section, item_code=code,
             description=desc, unit=unit, qty=qty, rate_supply=supply,
-            rate_install=install, is_heading=is_heading))
+            rate_install=install, is_heading=is_heading,
+            remarks=str(r.get("remarks") or "").strip()))
     return out
 
 
@@ -530,6 +531,40 @@ def set_variation_items(variation, rows, actor):
           detail={"ref": variation.ref, "gross": str(variation.gross),
                   "approved_edit": approved_edit})
     return variation, None
+
+
+def set_variation_remarks(variation, entries, actor):
+    """Write the remarks against a variation's lines, and nothing else.
+
+    A remark is a note beside the price — the rate's reference, what it
+    allows for — not part of it. Saving the lines sends an approved
+    variation back to draft and is refused once a claim carries it, and
+    neither should happen because somebody added where a rate came from
+    (owner 2026-12-13). So remarks have their own way in: any status, the
+    figures untouched, each change on the record. `entries` is
+    [{"id": line id, "remarks": text}]; a line that is not this
+    variation's is ignored."""
+    wanted = {}
+    for e in entries or []:
+        try:
+            wanted[int(e.get("id"))] = str(e.get("remarks") or "").strip()
+        except (AttributeError, TypeError, ValueError):
+            continue
+    changes = []
+    for it in variation.items.filter(id__in=list(wanted)):
+        text = wanted[it.id]
+        if text == (it.remarks or ""):
+            continue
+        changes.append({"line": it.item_code or it.description[:40],
+                        "from": it.remarks, "to": text})
+        it.remarks = text
+        it.save(update_fields=["remarks"])
+    if changes:
+        audit("project", variation.project_id, "VARIATION_REMARKS",
+              actor=actor, detail={"ref": variation.ref,
+                                   "status": variation.status,
+                                   "changes": changes})
+    return len(changes), None
 
 
 def set_variation_meta(variation, data, actor):
@@ -2153,6 +2188,7 @@ def variation_pdf_context(v):
             sections.append(current)
         current["lines"].append({
             "item": it, "is_heading": it.is_heading,
+            "remarks": (it.remarks or "").strip(),
             "qty": ("" if it.is_heading or it.qty is None
                     else f"{it.qty:,.2f}"),
             "rate_supply": _fmt_money(it.rate_supply, 2),
@@ -2166,6 +2202,9 @@ def variation_pdf_context(v):
     return {
         "split": split,
         "cols": 7 if split else 6,
+        # the Remarks column is printed only where a line carries one, so a
+        # variation without remarks reads as it always has
+        "has_remarks": any((i.remarks or "").strip() for i in items),
         "gross_f": _fmt_money(v.gross, 2),
         "signed_total_f": _fmt_money(this_vo, 2),
         "original_f": _fmt_money(original, 2),
