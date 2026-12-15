@@ -24,6 +24,14 @@ approvals (the other company's Director and signatory approve its offer), and
 anything awarded. A tender with an award is not transferred — once there is a
 project the route between the two companies is a subcontract.
 
+The tender is opened under one of the other company's sites. Where it has
+no site of that code yet, the request can ask for the site to be opened with
+the transfer (owner 2026-12-15): on approval the other instance opens it in
+tendering from this one's name, scope, client and consultant details and
+working hours — not the contract value, the dates, the people or anything
+filed under it, which are this company's — and takes the tender under it. A
+transfer that fails leaves no site behind.
+
 This side is then closed as TRANSFERRED and keeps everything, as the record
 of the work done here. Nothing large is pushed: the receiving side asks for
 the package and then for each file, so a failure part-way leaves this tender
@@ -165,6 +173,22 @@ def _dump(obj):
     return out
 
 
+# What a site is opened from in the other company: what the place and the
+# client are, and the hours it keeps. Not what this company agreed or did
+# there — the contract value, the dates, its PMs.
+SITE_FIELDS = ("code", "name", "scope", "client_name", "client_address",
+               "client_tin", "client_contact", "client_designation",
+               "client_phone", "client_email", "vo_billing",
+               "consultant_name", "consultant_contact",
+               "working_hours_from", "working_hours_to", "working_days",
+               "ot_counts_from", "late_after_min")
+
+
+def _site_card(site):
+    row = _dump(site)
+    return {k: row.get(k) for k in SITE_FIELDS}
+
+
 def _filed_as(obj, field):
     if field == "file":
         return os.path.basename(getattr(obj, "file_name", "") or "")
@@ -206,6 +230,7 @@ def export_package(t):
             "ref": doc.ref, "tender_id": t.id, "status": doc.status,
             "rev_label": rev.rev_label if rev else "",
             "site_code": doc.site.code, "site_name": doc.site.name,
+            "site": _site_card(doc.site),
         },
         "users": users, "rows": rows, "files": files,
     }
@@ -239,11 +264,31 @@ def peer_sites():
     return data, None
 
 
+def cannot_open(site, there):
+    """Why this tender's own site cannot be opened in the other company with
+    the transfer, or None. `there` is what it said of its sites."""
+    name = there.get("company") or peer_label()
+    listed = {s.get("code") for s in there.get("sites") or []}
+    if site.code in listed:
+        return f"{name} already has site {site.code} — pick it from the list."
+    if site.code in set(there.get("codes") or []):
+        return (f"{name} has a site {site.code}, and it is closed. Pick "
+                "another of its sites, or have that one reopened there.")
+    if site.is_head_office:
+        return ("Head office is each company's own. Pick the site of "
+                f"{name} this tender is for.")
+    return None
+
+
 def plan(t):
     """What the transfer dialog shows."""
     reason = blocked(t)
+    own = t.document.site
     out = {"blocked": reason, "peer": peer_label(), "sites": [],
-           "site_code": t.document.site.code, "ref": t.document.ref}
+           "site_code": own.code, "ref": t.document.ref,
+           "site": {"code": own.code, "name": own.name,
+                    "client": own.client_name},
+           "can_open_site": False, "site_note": ""}
     if reason:
         return out
     data, err = peer_sites()
@@ -252,6 +297,10 @@ def plan(t):
         return out
     out["peer"] = data.get("company") or out["peer"]
     out["sites"] = data.get("sites") or []
+    why_not = cannot_open(own, data)
+    out["can_open_site"] = why_not is None
+    if why_not and not any(s.get("code") == own.code for s in out["sites"]):
+        out["site_note"] = why_not
     return out
 
 
@@ -272,28 +321,37 @@ def request_transfer(t, data, actor):
     there, err = peer_sites()
     if err:
         return None, err
-    site = next((s for s in there.get("sites") or []
-                 if s.get("code") == site_code), None)
-    if site is None:
-        return None, (f"Pick the site of {there.get('company') or peer_label()} "
-                      "this tender is for. A site not on its list is opened "
-                      "there first, under Site Setup.")
     doc = t.document
+    opening = bool(data.get("open_site"))
+    if opening:
+        # the tender's own site, opened there as part of the transfer
+        site_code = doc.site.code
+        why_not = cannot_open(doc.site, there)
+        if why_not:
+            return None, why_not
+    elif not any(s.get("code") == site_code
+                 for s in there.get("sites") or []):
+        return None, (f"Pick the site of {there.get('company') or peer_label()} "
+                      "this tender is for, or have this tender's own site "
+                      "opened there with the transfer.")
     rev = doc.current_revision
     tr = TenderTransfer.objects.create(
         tender=t, direction="OUT", status=ST.REQUESTED,
         peer_instance=there.get("instance") or "",
         peer_company=there.get("company") or peer_label(),
         site_code=site_code, reason=why, requested_by=actor,
-        rev_label=rev.rev_label if rev else "")
+        rev_label=rev.rev_label if rev else "",
+        detail={"open_site": True} if opening else {})
     audit("tender", t.id, "TENDER_TRANSFER_REQUESTED", actor=actor,
           detail={"ref": doc.ref, "to": tr.peer_company, "site": site_code,
-                  "reason": why[:300]})
+                  "open_site": opening, "reason": why[:300]})
     from .notify import _role_users, notify_user
     for u in _role_users("SIGNATORY"):
         notify_user(u, f"{doc.ref}: transfer to {tr.peer_company} — your decision",
                     f"{actor.full_name} asks to move this tender to "
-                    f"{tr.peer_company}. {why}", doc=doc)
+                    f"{tr.peer_company}"
+                    + (f", and to open site {site_code} there for it. "
+                       if opening else ". ") + why, doc=doc)
     return tr, None
 
 
@@ -346,6 +404,7 @@ def approve(tr, actor):
         return None, reason
     doc = t.document
     rev = doc.current_revision
+    opening = bool((tr.detail or {}).get("open_site"))
     # SENDING is what lets the other side ask for the package and the files,
     # and only for this tender, and only while this is going on.
     tr.status, tr.error = ST.SENDING, ""
@@ -353,7 +412,7 @@ def approve(tr, actor):
     tr.save(update_fields=["status", "error", "rev_label"])
     answer, err = peer_auth.call_peer("peer/tender-transfer/receive", {
         "tender_id": t.id, "transfer_id": tr.id, "site_code": tr.site_code,
-        "reason": tr.reason,
+        "reason": tr.reason, "open_site": opening,
         "actor": peer_auth._profile(actor),
         "requested_by": (peer_auth._profile(tr.requested_by)
                          if tr.requested_by_id else None),
@@ -371,7 +430,8 @@ def approve(tr, actor):
         tr.peer_ref = answer["ref"]
         tr.peer_tender_id = answer.get("tender_id")
         tr.peer_company = answer.get("company") or tr.peer_company
-        tr.detail = answer.get("counts") or {}
+        tr.detail = {**(answer.get("counts") or {}), "open_site": opening,
+                     "site_opened": bool(answer.get("site_opened"))}
         tr.save()
         t.outcome_date = timezone.localdate()
         t.lost_reason = (f"Transferred to {tr.peer_company} as "
@@ -383,13 +443,17 @@ def approve(tr, actor):
               from_state=was, to_state="TRANSFERRED",
               detail={"ref": doc.ref, "rev": tr.rev_label,
                       "to": tr.peer_company, "as": tr.peer_ref,
-                      "site": tr.site_code, "reason": tr.reason[:300]})
+                      "site": tr.site_code,
+                      "site_opened": bool(answer.get("site_opened")),
+                      "reason": tr.reason[:300]})
     from .notify import notify_user
     told = {tr.requested_by, t.assigned_to} - {None, actor}
     for u in told:
         notify_user(u, f"{doc.ref} transferred to {tr.peer_company}",
-                    f"It is {tr.peer_ref} there, in pricing. Approved by "
-                    f"{actor.full_name}.", doc=doc)
+                    f"It is {tr.peer_ref} there, in pricing"
+                    + (f", under site {tr.site_code} opened for it"
+                       if answer.get("site_opened") else "")
+                    + f". Approved by {actor.full_name}.", doc=doc)
     return answer, None
 
 
@@ -542,6 +606,23 @@ def _import(pkg, site, actor, fetch, saved, by=None):
     return t, cur, counts
 
 
+def _open_site(card, src, actor):
+    """This company's own record of a site the other one tendered for: in
+    tendering, with nobody assigned and nothing agreed."""
+    kwargs = {}
+    for f in Site._meta.concrete_fields:
+        v = card.get(f.name) if f.name in SITE_FIELDS else None
+        if v is None:
+            continue                      # the model's own default
+        kwargs[f.name] = v if isinstance(f, models.JSONField) else f.to_python(v)
+    site = Site.objects.create(status=Site.Status.TENDERING,
+                               is_head_office=False, **kwargs)
+    audit("site", site.id, "SITE_CREATED", actor=actor, to_state=site.status,
+          detail={"code": site.code, "from": src["company"],
+                  "with_tender": src["ref"]})
+    return site
+
+
 def receive(data):
     """The sister instance has had a transfer approved and asks this one to
     take the tender. Returns (answer, error)."""
@@ -563,12 +644,20 @@ def receive(data):
         peer_tender_id=src_tender).select_related("tender__document").first()
     if done is not None:
         return {"ref": done.tender.document.ref, "tender_id": done.tender_id,
-                "company": company_name(), "counts": done.detail}, None
-    site = Site.objects.filter(code=data.get("site_code")).first()
-    if site is None:
-        return None, (f"{company_name()} has no site "
-                      f"{data.get('site_code')}. Open it under Site Setup "
-                      "there, then approve the transfer again.")
+                "company": company_name(), "counts": done.detail,
+                "site_opened": bool((done.detail or {}).get("site_opened"))
+                }, None
+    code = str(data.get("site_code") or "")
+    site = Site.objects.filter(code=code).first()
+    # Asked to open it, and somebody has opened it here since: that one.
+    opening = site is None and bool(data.get("open_site"))
+    card = src.get("site") or {}
+    if site is None and not opening:
+        return None, (f"{company_name()} has no site {code}. Open it under "
+                      "Site Setup there, then approve the transfer again.")
+    if opening and (card.get("code") != code or not card.get("name")):
+        return None, (f"The details of site {code} did not come with the "
+                      "tender. Update both apps, then approve it again.")
     actor = peer_auth.mirror(data.get("actor") or {})
     if actor is None:
         return None, (f"The signatory's account is switched off in "
@@ -585,8 +674,12 @@ def receive(data):
     saved = []
     try:
         with transaction.atomic():
+            # inside, so a transfer that fails leaves no site behind
+            if opening:
+                site = _open_site(card, src, actor)
             t, rev, counts = _import(pkg, site, actor, fetch, saved,
                                      by=asker)
+            counts["site_opened"] = opening
             doc = t.document
             TenderTransfer.objects.create(
                 tender=t, direction="IN", status=ST.DONE,
@@ -599,7 +692,8 @@ def receive(data):
             audit("tender", t.id, "TENDER_TRANSFERRED_IN", actor=actor,
                   detail={"ref": doc.ref, "from": src["company"],
                           "was": src["ref"], "rev": src.get("rev_label", ""),
-                          "site": site.code, "working_rev": rev.rev_label,
+                          "site": site.code, "site_opened": opening,
+                          "working_rev": rev.rev_label,
                           "reason": (data.get("reason") or "")[:300],
                           "lines": counts.get("BoqItem", 0),
                           "files": counts.get("files", 0)})
@@ -616,9 +710,12 @@ def receive(data):
     for u in told:
         notify_user(u, f"{doc.ref}: received from {src['company']}",
                     f"{t.title[:120]} — was {src['ref']} there. It is in "
-                    f"pricing here; decided by {actor.full_name}.", doc=doc)
+                    f"pricing here; decided by {actor.full_name}."
+                    + (f" Site {site.code} was opened for it from "
+                       f"{src['company']}'s record — check its details "
+                       "under Site Setup." if opening else ""), doc=doc)
     return {"ref": doc.ref, "tender_id": t.id, "company": company_name(),
-            "counts": counts}, None
+            "site_opened": opening, "counts": counts}, None
 
 
 def _discard(saved):
@@ -667,7 +764,11 @@ def file_for(data):
 
 
 def sites_payload():
+    """The sites a tender can be opened under, and every code in use — a
+    closed site still holds its code."""
     return {"instance": peer_auth.instance_name(), "company": company_name(),
+            "codes": list(Site.objects.order_by("code")
+                          .values_list("code", flat=True)),
             "sites": [{"code": s.code, "name": s.name,
                        "client": s.client_name}
                       for s in Site.objects.exclude(
@@ -694,7 +795,9 @@ def payload(t):
                "requested_at": tr.requested_at,
                "decided_by": _person(tr.decided_by),
                "decided_at": tr.decided_at, "note": tr.decision_note,
-               "error": tr.error}
+               "error": tr.error,
+               "open_site": bool((tr.detail or {}).get("open_site")),
+               "site_opened": bool((tr.detail or {}).get("site_opened"))}
         if tr.direction == "IN":
             box["received"] = box["received"] or row
         elif tr.status in (ST.REQUESTED, ST.SENDING):

@@ -16,7 +16,8 @@ from rest_framework.test import APIClient
 
 from . import peer_auth, tender_transfer
 from . import tenders as svc
-from .models import (Attachment, AuditLog, BoqItemWorking, Notification,
+from .models import (Attachment, AuditLog, BoqItemWorking, Document,
+                     Notification,
                      Site, Tender, TenderIssue, TenderProvisionalItem,
                      TenderTransfer, User)
 from .tests import make_user
@@ -51,6 +52,47 @@ def _fetch(path, payload, into, timeout=120):
 def bridged(fn):
     fn = mock.patch.object(peer_auth, "fetch_peer_file", _fetch)(fn)
     return mock.patch.object(peer_auth, "call_peer", _call)(fn)
+
+
+# One database cannot be without the site a tender is under, and "the other
+# company has no such site" is the case to test. This bridge makes it so:
+# what the other company says of its sites leaves KIH out, and while it
+# receives, this company's KIH and the references drawn from it answer to
+# another code — the package still carries them as KIH, as it would from a
+# database of its own. Once the other company holds KIH they stay moved.
+HELD = "KIH0"
+
+
+def _hold(a, b):
+    Site.objects.filter(code=a).update(code=b)
+    for d in Document.objects.filter(site__code=b, ref__contains=f"-{a}-"):
+        Document.objects.filter(pk=d.pk).update(
+            ref=d.ref.replace(f"-{a}-", f"-{b}-"))
+
+
+def _call_apart(path, payload, timeout=60):
+    if path.endswith("/sites"):
+        out = tender_transfer.sites_payload()
+        out["sites"] = [s for s in out["sites"] if s["code"] != "KIH"]
+        out["codes"] = [c for c in out["codes"] if c != "KIH"]
+        return out, None
+    if path.endswith("/receive"):
+        _hold("KIH", HELD)
+        answer, err = tender_transfer.receive(payload)
+        if not Site.objects.filter(code="KIH").exists():
+            _hold(HELD, "KIH")
+        return answer, err
+    pkg, err = _call(path, payload, timeout)
+    if pkg and path.endswith("/package"):
+        src = pkg["source"]
+        src["site_code"] = src["site"]["code"] = "KIH"
+        src["ref"] = src["ref"].replace(f"-{HELD}-", "-KIH-")
+    return pkg, err
+
+
+def apart(fn):
+    fn = mock.patch.object(peer_auth, "fetch_peer_file", _fetch)(fn)
+    return mock.patch.object(peer_auth, "call_peer", _call_apart)(fn)
 
 
 @override_settings(PEER_AUTH_SECRET=SECRET, PEER_URL="http://peer/api/v1")
@@ -159,7 +201,7 @@ class TransferTests(TestCase):
         self.assertEqual(self.ask(reason="move").status_code, 400)
         r = self.ask(site_code="NOPE")
         self.assertEqual(r.status_code, 400)
-        self.assertIn("Site Setup", r.data["detail"])
+        self.assertIn("opened there with the transfer", r.data["detail"])
 
     # ---- the decision is the signatory's --------------------------------
 
@@ -308,6 +350,141 @@ class TransferTests(TestCase):
         self.assertEqual(r.status_code, 400)
         self.assertIn("no site MRN", r.data["detail"])
         self.assertEqual(self.tender().document.status, "DRAFT")
+
+    # ---- opening the tender's own site there ----------------------------
+
+    def describe_site(self):
+        Site.objects.filter(pk=self.site.pk).update(
+            scope="Jetty and arrival pavilion", client_name="Sample Resort",
+            client_address="Baa Atoll", client_tin="1234567GST501",
+            client_contact="Ms Client", client_email="client@example.com",
+            consultant_name="Sample Consultants", vo_billing="SEPARATE",
+            working_hours_from="06:30", working_hours_to="17:00",
+            working_days=[1, 2, 3, 4], late_after_min=10,
+            contract_value=D("250000"), award_date="2026-01-05",
+            start_date="2026-02-01", duration_days=120)
+
+    def opened(self):
+        return Site.objects.filter(code="KIH").exclude(pk=self.site.pk).first()
+
+    @apart
+    def test_the_dialog_offers_to_open_the_tenders_own_site(self):
+        p = self.client.get(f"{self.url}/transfer").data
+        self.assertTrue(p["can_open_site"])
+        self.assertEqual(p["site"]["code"], "KIH")
+        self.assertNotIn("KIH", [s["code"] for s in p["sites"]])
+
+    @bridged
+    def test_a_site_they_have_is_picked_not_opened(self):
+        p = self.client.get(f"{self.url}/transfer").data
+        self.assertFalse(p["can_open_site"])
+        self.assertEqual(p["site_note"], "")
+        r = self.ask(open_site=True)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("already has site KIH", r.data["detail"])
+
+    @bridged
+    def test_a_code_held_by_a_closed_site_is_not_opened_again(self):
+        Site.objects.filter(pk=self.site.pk).update(status=Site.Status.CLOSED)
+        p = self.client.get(f"{self.url}/transfer").data
+        self.assertFalse(p["can_open_site"])
+        self.assertIn("closed", p["site_note"])
+        r = self.ask(open_site=True)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("closed", r.data["detail"])
+
+    @apart
+    def test_head_office_is_not_opened_in_the_other_company(self):
+        Site.objects.filter(pk=self.site.pk).update(is_head_office=True)
+        p = self.client.get(f"{self.url}/transfer").data
+        self.assertFalse(p["can_open_site"])
+        r = self.ask(open_site=True)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Head office", r.data["detail"])
+        self.assertFalse(TenderTransfer.objects.exists())
+
+    @apart
+    def test_approval_opens_the_site_there_and_the_tender_under_it(self):
+        self.describe_site()
+        r = self.ask(open_site=True, site_code="")
+        self.assertEqual(r.status_code, 201, r.data)
+        pending = r.data["transfer"]["pending"]
+        self.assertEqual(pending["site_code"], "KIH")
+        self.assertTrue(pending["open_site"])
+        self.assertTrue(Notification.objects.filter(
+            recipient=self.sig, body__contains="open site KIH").exists())
+        self.assertIsNone(self.opened())                # nothing until decided
+        r = self.decide("approve")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertTrue(r.data["moved"]["site_opened"])
+        self.assertTrue(r.data["transfer"]["sent"]["site_opened"])
+        new = self.opened()
+        self.assertIsNotNone(new)
+        # the place, the client and the hours it keeps
+        self.assertEqual(new.status, Site.Status.TENDERING)
+        self.assertEqual(new.name, "Kihavah")
+        self.assertEqual(new.scope, "Jetty and arrival pavilion")
+        self.assertEqual(new.client_name, "Sample Resort")
+        self.assertEqual(new.client_tin, "1234567GST501")
+        self.assertEqual(new.client_email, "client@example.com")
+        self.assertEqual(new.consultant_name, "Sample Consultants")
+        self.assertEqual(new.vo_billing, "SEPARATE")
+        self.assertEqual(str(new.working_hours_from)[:5], "06:30")
+        self.assertEqual(str(new.working_hours_to)[:5], "17:00")
+        self.assertEqual(new.working_days, [1, 2, 3, 4])
+        self.assertEqual(new.late_after_min, 10)
+        # not what this company agreed or did there
+        self.assertIsNone(new.contract_value)
+        self.assertIsNone(new.award_date)
+        self.assertIsNone(new.start_date)
+        self.assertIsNone(new.duration_days)
+        self.assertFalse(new.is_head_office)
+        self.assertEqual(new.current_pms(), [])
+        log = AuditLog.objects.get(entity="site", entity_id=new.id,
+                                   event="SITE_CREATED")
+        self.assertEqual(log.actor, self.sig)
+        self.assertEqual(log.detail["with_tender"], self.t["ref"])
+        # the tender, under it
+        moved = Tender.objects.select_related("document").get(
+            document__site=new)
+        self.assertTrue(moved.document.ref.startswith("TDR-KIH-"))
+        self.assertEqual(self.tender().document.status, "TRANSFERRED")
+        self.client.force_authenticate(self.qs)
+        got = self.client.get(f"/api/v1/tenders/{moved.id}").data
+        self.assertTrue(got["transfer"]["received"]["site_opened"])
+
+    @apart
+    def test_a_transfer_that_fails_leaves_no_site_behind(self):
+        self.ask(open_site=True)
+        sites = Site.objects.count()
+        with mock.patch.object(peer_auth, "fetch_peer_file",
+                               lambda *a, **k: "could not be reached"):
+            r = self.decide("approve")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(Site.objects.count(), sites)
+        self.assertIsNone(self.opened())
+        self.assertFalse(AuditLog.objects.filter(
+            entity="site", event="SITE_CREATED").exists())
+        self.assertEqual(self.tender().document.status, "DRAFT")
+        # approved again, it opens the site and goes
+        self.assertEqual(self.decide("approve").status_code, 200)
+        self.assertIsNotNone(self.opened())
+
+    @bridged
+    def test_a_site_opened_there_meanwhile_is_the_one_used(self):
+        self.ask()
+        tr = TenderTransfer.objects.get(direction="OUT")
+        tr.status = "SENDING"
+        tr.save()
+        sites = Site.objects.count()
+        got, err = tender_transfer.receive({
+            "tender_id": self.t["id"], "transfer_id": tr.id,
+            "site_code": "MRN", "open_site": True, "reason": WHY,
+            "actor": peer_auth._profile(self.sig)})
+        self.assertIsNone(err)
+        self.assertFalse(got["site_opened"])
+        self.assertEqual(Site.objects.count(), sites)
+        self.assertEqual(self.arrived().document.site, self.there)
 
     @bridged
     def test_an_answer_lost_on_the_way_back_does_not_open_it_twice(self):

@@ -8,11 +8,15 @@ import { Btn, ghostButton, inputStyle } from "./ui.jsx";
  * again there.
  *
  * The QS team asks here: which of the other company's sites it is for, and
- * why. A signatory decides. On approval the other app takes the tender whole
+ * why. Where the other company has no site of the tender's own code, the
+ * request can have that site opened there with the transfer. A signatory
+ * decides. On approval the other app takes the tender whole
  * as a draft under its own reference, and this one is closed as transferred.
  * Rules live in core/tender_transfer.py.
  */
 const day = (v) => (v ? String(v).slice(0, 10) : "—");
+// the choice that is not a site of theirs: open this tender's own site there
+const OPEN = "+open";
 
 export default function TenderTransfer({ t, onClose, onDone }) {
   const [plan, setPlan] = useState(null);
@@ -26,7 +30,7 @@ export default function TenderTransfer({ t, onClose, onDone }) {
       setPlan(p);
       // the same site, where the other company has it too
       const same = (p.sites || []).find((s) => s.code === p.site_code);
-      setSite(same ? same.code : "");
+      setSite(same ? same.code : p.can_open_site ? OPEN : "");
     }).catch((e) => setError(e.message));
   }, [t.id]);
 
@@ -40,7 +44,10 @@ export default function TenderTransfer({ t, onClose, onDone }) {
   const send = () => {
     setBusy(true); setError(null);
     api(`/tenders/${t.id}/transfer`, {
-      method: "POST", body: { site_code: site, reason } })
+      method: "POST",
+      body: site === OPEN
+        ? { site_code: plan.site_code, open_site: true, reason }
+        : { site_code: site, reason } })
       .then((fresh) => { onDone?.(fresh); onClose(); })
       .catch((e) => setError(e.message))
       .finally(() => setBusy(false));
@@ -92,6 +99,10 @@ export default function TenderTransfer({ t, onClose, onDone }) {
                     onChange={(e) => setSite(e.target.value)}
                     style={{ ...inputStyle, width: "100%", marginBottom: 4 }}>
               <option value="">— choose the site it is for —</option>
+              {plan.can_open_site && (
+                <option value={OPEN}>
+                  {plan.site.code} — {plan.site.name} · open it in {peer}
+                </option>)}
               {(plan.sites || []).map((s) => (
                 <option key={s.code} value={s.code}>
                   {s.code} — {s.name}{s.client ? ` · ${s.client}` : ""}
@@ -99,8 +110,13 @@ export default function TenderTransfer({ t, onClose, onDone }) {
             </select>
             <p style={{ fontSize: 11.5, color: "var(--muted)",
                         margin: "0 0 10px" }}>
-              A site not on this list is opened in {peer} first, under Site
-              Setup. The new reference is drawn from the site chosen.</p>
+              {site === OPEN
+                ? `${peer} has no site ${plan.site.code}. On approval it is `
+                  + "opened there in tendering, with the name, scope, client "
+                  + "and consultant details and working hours it has here. "
+                  + "The contract value, dates and people are not copied. "
+                  : plan.site_note ? `${plan.site_note} ` : ""}
+              The new reference is drawn from the site chosen.</p>
 
             <label htmlFor="tt-why" style={{ fontSize: 12.5, fontWeight: 600,
                                              display: "block" }}>
@@ -160,13 +176,17 @@ export function TransferNotice({ t, me, onChanged }) {
           {x.received.rev ? ` ${x.received.rev}` : ""} there, moved{" "}
           {day(x.received.decided_at)}
           {x.received.decided_by
-            ? ` on ${x.received.decided_by}'s decision` : ""}.</p>)}
+            ? ` on ${x.received.decided_by}'s decision` : ""}.
+          {x.received.site_opened
+            ? ` Site ${x.received.site_code} was opened for it.` : ""}</p>)}
       {x.sent && (
         <p style={line}>
           Transferred to {x.sent.company} as{" "}
           <span style={{ fontFamily: "var(--font-mono)" }}>{x.sent.ref}</span>
           {" "}on {day(x.sent.decided_at)}
-          {x.sent.decided_by ? `, approved by ${x.sent.decided_by}` : ""}.
+          {x.sent.decided_by ? `, approved by ${x.sent.decided_by}` : ""}
+          {x.sent.site_opened
+            ? `, under site ${x.sent.site_code} opened there for it` : ""}.
           It is priced and issued from there; this is the record of the work
           done here.</p>)}
       {x.declined && (
@@ -180,7 +200,9 @@ export function TransferNotice({ t, me, onChanged }) {
           <p style={{ margin: 0, fontSize: 13, lineHeight: 1.45 }}>
             <strong>Transfer to {p.company} — waiting for a signatory.</strong>
             {" "}{p.requested_by || "The QS team"} asked on{" "}
-            {day(p.requested_at)}, for site {p.site_code}. {p.reason}</p>
+            {day(p.requested_at)}, for site {p.site_code}
+            {p.open_site ? `, to be opened in ${p.company} with it` : ""}.
+            {" "}{p.reason}</p>
           {p.error && (
             <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "#c0392b" }}>
               It was approved but did not go through: {p.error} Nothing was
@@ -193,7 +215,10 @@ export function TransferNotice({ t, me, onChanged }) {
                      onClick={() => {
                        if (window.confirm(
                          `Move ${t.ref} to ${p.company}? It is opened there `
-                         + "as a draft and closed here as transferred."))
+                         + "as a draft and closed here as transferred."
+                         + (p.open_site
+                           ? ` Site ${p.site_code} is opened there for it.`
+                           : "")))
                          go(p.id, "approve");
                      }}>
                   {busy ? "Transferring…" : "Approve and transfer"}</Btn>
