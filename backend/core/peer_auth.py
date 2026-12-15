@@ -111,3 +111,68 @@ def mirror(profile, actor=None):
         audit("user", user.id, "USER_MIRRORED", actor=actor,
               detail={"username": username, "from": profile.get("src"), "role": user.role})
     return user
+
+
+# ---- one instance asking the other for something ---------------------------
+# The tender transfer (core/tender_transfer.py) is the first use beyond
+# sign-in: a small signed request across, and whatever is large — the package,
+# each file — is ASKED FOR by the side that needs it, so nothing big is ever
+# pushed into a request body.
+
+def _peer_request(path, payload):
+    base = (getattr(settings, "PEER_URL", "") or "").rstrip("/")
+    if not enabled() or not base:
+        return None
+    body = json.dumps(payload).encode()
+    return urllib.request.Request(
+        f"{base}/{path.lstrip('/')}", data=body, method="POST",
+        headers={"Content-Type": "application/json",
+                 "X-Peer-Signature": sign_body(body),
+                 "Host": "web", "X-Forwarded-Proto": "https"})
+
+
+def _refusal(exc):
+    """What the sister instance said when it refused, in its own words."""
+    try:
+        said = json.loads(exc.read().decode()).get("detail")
+    except Exception:
+        said = None
+    return said or f"The sister app answered {exc.code}."
+
+
+def call_peer(path, payload, timeout=60):
+    """POST a signed JSON request to the sister instance.
+    Returns (data, None), or (None, why it did not work)."""
+    req = _peer_request(path, payload)
+    if req is None:
+        return None, "The bridge to the sister company is not set up."
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode()), None
+    except urllib.error.HTTPError as exc:
+        return None, _refusal(exc)
+    except (urllib.error.URLError, OSError):
+        return None, ("The sister app could not be reached. Nothing was "
+                      "changed — try again in a moment.")
+    except ValueError:
+        return None, "The sister app gave an answer that could not be read."
+
+
+def fetch_peer_file(path, payload, into, timeout=120):
+    """Stream a file the sister instance holds into the open file `into`.
+    Returns None, or why it did not work."""
+    req = _peer_request(path, payload)
+    if req is None:
+        return "The bridge to the sister company is not set up."
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            while True:
+                chunk = resp.read(1024 * 256)
+                if not chunk:
+                    break
+                into.write(chunk)
+    except urllib.error.HTTPError as exc:
+        return _refusal(exc)
+    except (urllib.error.URLError, OSError):
+        return "The sister app could not be reached while copying a file."
+    return None

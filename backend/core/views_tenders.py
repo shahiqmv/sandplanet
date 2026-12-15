@@ -10,11 +10,11 @@ from urllib.parse import urlparse
 from rest_framework.decorators import (api_view, parser_classes,
                                        permission_classes)
 from rest_framework.parsers import FormParser, MultiPartParser
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from django.utils import timezone
 from rest_framework.response import Response
 
-from . import tender_award, tender_split
+from . import tender_award, tender_split, tender_transfer
 from . import tenders as svc
 from .audit import audit
 
@@ -38,6 +38,10 @@ def _rev(r):
             "value": (r.payload or {}).get("value"),
             # The distinction the register exists for.
             "issued": r.issued_at is not None,
+            # a revision that crossed from the sister company: issued by it,
+            # kept here as a record (core/tender_transfer.py)
+            "from_company": ((r.payload or {}).get("transferred_from")
+                             or {}).get("company"),
             # what it said when it went: the bill, the terms and the pack
             "kept": _kept(r) if r.issued_at is not None else None}
 
@@ -139,6 +143,8 @@ def _row(t, full=False):
             "cost_note": t.cost_note,
             # split out of another offer, or split into others
             **tender_split.links(t),
+            # moved from or to the sister company, or waiting on a signatory
+            **tender_transfer.payload(t),
             # the awards made out of it, and the BOQs still to be awarded
             **tender_award.payload(t),
             "snapshot": svc.snapshot(t),
@@ -1369,3 +1375,113 @@ def tender_event_photo(request, pk, event_id):
     audit("tender", t.id, "TENDER_EVENT_PHOTO", actor=request.user,
           detail={"ref": t.document.ref, "event": e.id})
     return Response(_row(t, full=True), status=201)
+
+
+# ---- transfer to the sister company (core/tender_transfer.py) ---------------
+
+@api_view(["GET", "POST"])
+@permission_classes([IsAuthenticated])
+def tender_transfer_view(request, pk):
+    """GET: whether it can go, and the other company's sites. POST: the QS
+    team asks for the transfer; a signatory then decides."""
+    if not svc.can_view(request.user):
+        return Response({"detail": "Not permitted."}, status=403)
+    t, err = _get(request, pk)
+    if err:
+        return err
+    if request.method == "GET":
+        return Response(tender_transfer.plan(t))
+    _tr, msg = tender_transfer.request_transfer(t, request.data, request.user)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    return Response(_row(t, full=True), status=201)
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def tender_transfer_decide(request, pk, transfer_id, action):
+    """approve / decline — the signatory's; cancel — the QS team's."""
+    if not svc.can_view(request.user):
+        return Response({"detail": "Not permitted."}, status=403)
+    t, err = _get(request, pk)
+    if err:
+        return err
+    tr = t.transfers.filter(pk=transfer_id, direction="OUT").first()
+    if tr is None:
+        return Response({"detail": "Transfer request not found."}, status=404)
+    moved = None
+    if action == "approve":
+        moved, msg = tender_transfer.approve(tr, request.user)
+    elif action == "decline":
+        msg = tender_transfer.decline(tr, request.data, request.user)
+    elif action == "cancel":
+        msg = tender_transfer.cancel(tr, request.user)
+    else:
+        return Response({"detail": "Unknown action."}, status=404)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    t = svc.visible_to(request.user).get(pk=t.pk)
+    return Response({**_row(t, full=True), "moved": moved})
+
+
+def _peer_call(request):
+    """The body of a request the sister instance signed, or a refusal."""
+    import json
+
+    from . import peer_auth
+    if not peer_auth.enabled():
+        return None, Response({"detail": "Not configured."}, status=404)
+    if not peer_auth.signature_ok(
+            request.body, request.headers.get("X-Peer-Signature", "")):
+        return None, Response({"detail": "Bad signature."}, status=403)
+    try:
+        return json.loads(request.body.decode() or "{}"), None
+    except ValueError:
+        return None, Response({"detail": "Not understood."}, status=400)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def peer_transfer_sites(request):
+    data, refusal = _peer_call(request)
+    if refusal:
+        return refusal
+    return Response(tender_transfer.sites_payload())
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def peer_transfer_receive(request):
+    data, refusal = _peer_call(request)
+    if refusal:
+        return refusal
+    answer, msg = tender_transfer.receive(data)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    return Response(answer, status=201)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def peer_transfer_package(request):
+    data, refusal = _peer_call(request)
+    if refusal:
+        return refusal
+    pkg, msg = tender_transfer.package_for(data)
+    if msg:
+        return Response({"detail": msg}, status=404)
+    return Response(pkg)
+
+
+@api_view(["POST"])
+@permission_classes([AllowAny])
+def peer_transfer_file(request):
+    from django.http import FileResponse
+    data, refusal = _peer_call(request)
+    if refusal:
+        return refusal
+    held, msg = tender_transfer.file_for(data)
+    if msg:
+        return Response({"detail": msg}, status=404)
+    return FileResponse(held.open("rb"),
+                        content_type="application/octet-stream")

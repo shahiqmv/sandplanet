@@ -696,21 +696,28 @@ class Document(models.Model):
         # queues read straight off the status. ISSUED means the client has
         # it; anything after that is their answer.
         "TDR": {
-            "DRAFT": {"PD_REVIEW", "WITHDRAWN", "CANCELLED", "REPLACED"},
-            "PD_REVIEW": {"SIGNATORY_REVIEW", "DRAFT", "WITHDRAWN"},
+            "DRAFT": {"PD_REVIEW", "WITHDRAWN", "CANCELLED", "REPLACED",
+                      "TRANSFERRED"},
+            "PD_REVIEW": {"SIGNATORY_REVIEW", "DRAFT", "WITHDRAWN",
+                          "TRANSFERRED"},
             "SIGNATORY_REVIEW": {"CLEARED", "DRAFT", "PD_REVIEW",
-                                 "WITHDRAWN"},
+                                 "WITHDRAWN", "TRANSFERRED"},
             # Cleared but not yet sent — the QS still has to issue it.
-            "CLEARED": {"ISSUED", "DRAFT", "WITHDRAWN"},
+            "CLEARED": {"ISSUED", "DRAFT", "WITHDRAWN", "TRANSFERRED"},
             # Back to DRAFT to price a further revision; what was issued
             # stays issued on the record either way.
-            "ISSUED": {"AWARDED", "LOST", "WITHDRAWN", "DRAFT", "REPLACED"},
+            "ISSUED": {"AWARDED", "LOST", "WITHDRAWN", "DRAFT", "REPLACED",
+                       "TRANSFERRED"},
             "AWARDED": {"CLOSED"},
             "LOST": {"CLOSED"},
             "WITHDRAWN": {"CLOSED"},
             # Split into separate offers at the client's request: this one
             # stands as the record of what was first sent (owner 2026-12-11).
             "REPLACED": {"CLOSED"},
+            # Moved to the sister company on a signatory's decision: it is
+            # offered from there now, and this one stands as the record of
+            # the work done and of anything issued here (owner 2026-12-15).
+            "TRANSFERRED": {"CLOSED"},
         },
         "PO": {  # generated per awarded credit supplier on PR approval (R2)
             # A purchase order is a commitment, not a payment, so it does not
@@ -4266,6 +4273,71 @@ class Tender(models.Model):
         """Offered in MVR, priced in USD, both printed."""
         return bool(self.usd_shown and self.currency == "MVR"
                     and self.offer_rate)
+
+
+class TenderTransfer(models.Model):
+    """A tender moved between the two companies (owner 2026-12-15).
+
+    Sand Planet and Sandplanet Marine run as two instances with a database
+    each, and an enquiry priced in one is sometimes better offered from the
+    other. There was no way across, so the bill was typed again there.
+
+    The move is the signatory's decision: the QS team asks for it, saying
+    which of the other company's sites it is for and why, and a signatory
+    approves or declines. On approval the other instance takes the tender
+    whole — bill, costs, workings, terms, documents, quotes, queries, visits
+    and every revision — as a draft under a reference of its own, and this
+    one is closed as TRANSFERRED. Revisions issued here go across as a
+    read-only record of what the client was sent, and by which company.
+
+    One row on each side: OUT where it left, IN where it arrived.
+    """
+
+    class Direction(models.TextChoices):
+        OUT = "OUT", "Sent to the sister company"
+        IN = "IN", "Received from the sister company"
+
+    class Status(models.TextChoices):
+        REQUESTED = "REQUESTED", "Waiting for a signatory"
+        SENDING = "SENDING", "Being transferred"
+        DONE = "DONE", "Transferred"
+        DECLINED = "DECLINED", "Declined"
+        CANCELLED = "CANCELLED", "Cancelled"
+
+    tender = models.ForeignKey(Tender, on_delete=models.CASCADE,
+                               related_name="transfers")
+    direction = models.CharField(max_length=3, choices=Direction.choices)
+    status = models.CharField(max_length=10, choices=Status.choices,
+                              default=Status.REQUESTED)
+    # The other company: its instance name and the legal name it prints.
+    peer_instance = models.CharField(max_length=40, blank=True)
+    peer_company = models.CharField(max_length=160, blank=True)
+    # OUT: the site of theirs it is to be opened under. IN: the site of
+    # theirs it came from.
+    site_code = models.CharField(max_length=20, blank=True)
+    reason = models.TextField(blank=True)
+    requested_by = models.ForeignKey(User, on_delete=models.PROTECT,
+                                     null=True, blank=True, related_name="+")
+    requested_at = models.DateTimeField(auto_now_add=True)
+    decided_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
+                                   blank=True, related_name="+")
+    decided_at = models.DateTimeField(null=True, blank=True)
+    decision_note = models.TextField(blank=True)
+    # The tender on the other side: its reference, its id there, and the
+    # revision this one stood at when it crossed.
+    peer_ref = models.CharField(max_length=60, blank=True)
+    peer_tender_id = models.IntegerField(null=True, blank=True)
+    rev_label = models.CharField(max_length=12, blank=True)
+    # Why an approved transfer did not go through; cleared when it does.
+    error = models.TextField(blank=True)
+    # What crossed: rows by kind, and the files.
+    detail = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-id"]
+
+    def __str__(self):
+        return f"{self.tender.document.ref} {self.direction} {self.status}"
 
 
 class TenderProvisionalItem(models.Model):

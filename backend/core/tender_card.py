@@ -30,7 +30,8 @@ LABEL = {"DRAFT": "Being priced", "PD_REVIEW": "With the Director",
          "SIGNATORY_REVIEW": "With the signatory",
          "CLEARED": "Cleared to submit", "ISSUED": "Submitted",
          "AWARDED": "Awarded", "LOST": "Lost", "WITHDRAWN": "Withdrawn",
-         "CANCELLED": "Cancelled", "REPLACED": "Replaced"}
+         "CANCELLED": "Cancelled", "REPLACED": "Replaced",
+         "TRANSFERRED": "Transferred"}
 WAITING = ("PD_REVIEW", "SIGNATORY_REVIEW")
 
 

@@ -7,6 +7,7 @@ import BillCheckPanel from "./BillCheckPanel.jsx";
 import VePanel from "./VePanel.jsx";
 import TenderApprovalCard from "./TenderApprovalCard.jsx";
 import TenderSplit from "./TenderSplit.jsx";
+import TenderTransfer, { TransferNotice } from "./TenderTransfer.jsx";
 import ShareMenu, { MenuButton } from "./ShareMenu.jsx";
 import { Btn, Chip, buttonStyle, card, ghostButton, inputStyle, td, th }
   from "./ui.jsx";
@@ -23,13 +24,15 @@ const MANAGE = ["QS", "DIRECTOR", "ADMIN"];
 const TONE = { DRAFT: "info", PD_REVIEW: "warn", SIGNATORY_REVIEW: "warn",
                CLEARED: "ok", ISSUED: "warn", AWARDED: "ok",
                LOST: "alert", WITHDRAWN: "info", CANCELLED: "info",
-               REPLACED: "info" };
+               REPLACED: "info", TRANSFERRED: "info" };
 const LABEL = { DRAFT: "Pricing", PD_REVIEW: "With the Director",
                 SIGNATORY_REVIEW: "With the signatory",
                 CLEARED: "Cleared to submit", ISSUED: "Submitted",
                 AWARDED: "Awarded", LOST: "Lost", WITHDRAWN: "Withdrawn",
                 // split into separate offers at the client's request
-                REPLACED: "Replaced" };
+                REPLACED: "Replaced",
+                // moved to the sister company on a signatory's decision
+                TRANSFERRED: "Transferred" };
 // Everything before the client has answered.
 const OPEN = ["DRAFT", "PD_REVIEW", "SIGNATORY_REVIEW", "CLEARED", "ISSUED"];
 const money = (v, ccy) => (v == null ? "—"
@@ -560,6 +563,7 @@ function TenderDetail({ id, me, sites, onClose, onOpen }) {
   const [editing, setEditing] = useState(false);
   const [sharing, setSharing] = useState(false);     // the summary image
   const [splitting, setSplitting] = useState(false);
+  const [transferring, setTransferring] = useState(false);
   const [withdrawing, setWithdrawing] = useState(false);
   const [reopening, setReopening] = useState(false);
   const [tab, setTab] = useState("offer");
@@ -629,6 +633,12 @@ function TenderDetail({ id, me, sites, onClose, onOpen }) {
                 label: "Split into separate offers",
                 hint: "For a client who wants separate quotations",
                 onClick: () => setSplitting(true) }] : []),
+              ...(can && live && !t.part_awarded && t.transfer?.enabled
+                  && !t.transfer?.pending ? [{
+                label: `Transfer to ${t.transfer.peer}…`,
+                hint: "Moves the whole tender to the sister company — "
+                  + "a signatory decides",
+                onClick: () => setTransferring(true) }] : []),
               ...(can && live ? [{
                 label: "Withdraw this tender…", danger: true,
                 hint: "Closes it — when we are not going to offer",
@@ -677,6 +687,7 @@ function TenderDetail({ id, me, sites, onClose, onOpen }) {
                    onClick={(e) => { e.preventDefault(); onOpen?.(x.id); }}>
                   {x.ref}</a>
                 {" "}({LABEL[x.status] || x.status})</span>))}</p>)}
+        <TransferNotice t={t} me={me} onChanged={setT} />
         <p style={{ margin: 0, color: "var(--muted)", fontSize: 13 }}>
           {t.client_name} · {t.site_code} · opened {day(t.opened_on)} ·
           enquiry {day(t.enquiry_date)} ·
@@ -694,6 +705,9 @@ function TenderDetail({ id, me, sites, onClose, onOpen }) {
                   onClose={() => setReopening(false)} />)}
         {sharing && <TenderApprovalCard t={t}
                                         onClose={() => setSharing(false)} />}
+        {transferring && (
+          <TenderTransfer t={t} onClose={() => setTransferring(false)}
+                          onDone={setT} />)}
         {splitting && (
           <TenderSplit t={t} onClose={() => setSplitting(false)}
                        onDone={load}
@@ -893,7 +907,10 @@ function Offer({ t, can, live, current, busy, act, value, setValue, note,
                            fontVariantNumeric: "tabular-nums" }}>
                 {r.value ? money(r.value, t.currency) : "—"}</td>
               <td style={td}>
-                {r.issued
+                {r.issued && r.from_company
+                  ? <Chip tone="info">Issued by {r.from_company}{" "}
+                      {day(r.issued_at)}</Chip>
+                  : r.issued
                   ? <Chip tone="ok">Issued {day(r.issued_at)}</Chip>
                   : <Chip tone="info">Internal</Chip>}</td>
               <td style={{ ...td, color: "var(--muted)" }}>
