@@ -1410,6 +1410,12 @@ function AwardByBoq({ t, busy, act }) {
   const chosen = boqs.filter((b) => picked.includes(b.id));
   const all = chosen.length === boqs.length;
   const sum = chosen.reduce((a, b) => a + Number(b.amount || 0), 0);
+  // The sum offered is the sum after the discount: an award of some of the
+  // BOQs carries its share of the discount, by value, as the server works it.
+  const onOffer = boqs.reduce((a, b) => a + Number(b.amount || 0), 0);
+  const discount = Number(t.discount_amount || 0);
+  const share = all ? discount
+    : onOffer > 0 ? Math.round(discount * sum / onOffer * 100) / 100 : 0;
   const names = chosen.map((b) => b.name);
   const said = names.length > 1
     ? `${names.slice(0, -1).join(", ")} and ${names.slice(-1)}` : names[0];
@@ -1482,7 +1488,7 @@ function AwardByBoq({ t, busy, act }) {
           Sum awarded ({t.currency})<br />
           <input value={value} onChange={(e) => setValue(e.target.value)}
                  inputMode="decimal"
-                 placeholder={sum ? sum.toFixed(2) : "as offered"}
+                 placeholder={sum ? (sum - share).toFixed(2) : "as offered"}
                  title="Leave empty where it is awarded at the sum offered"
                  style={{ ...inputStyle, width: 140, textAlign: "right" }} />
         </label>
@@ -1490,9 +1496,11 @@ function AwardByBoq({ t, busy, act }) {
       {Number(t.discount_amount) > 0 && !all && chosen.length > 0 && (
         <p style={{ fontSize: 12, color: "#7a5b12", margin: "6px 0 0" }}>
           The offer carries a discount of {money(t.discount_amount, t.currency)}{" "}
-          on the whole. This award takes its share of it by value, and the
-          rest stays with what is left here. Enter the sum on the letter of
-          award if it differs from the sum offered.</p>)}
+          on the whole. This award takes its share of it by value —{" "}
+          {money(share.toFixed(2), t.currency)} — so at the sum offered it
+          is {money((sum - share).toFixed(2), t.currency)}; the rest of the
+          discount stays with what is left here. Enter the sum on the letter
+          of award if it differs.</p>)}
       {empty && !all && (
         <p style={{ fontSize: 12, color: "#c0392b", margin: "6px 0 0" }}>
           {empty.name} has nothing priced in it — untick it.</p>)}
@@ -2427,9 +2435,10 @@ function Proposal({ t, can, busy, save }) {
       <h4 style={{ margin: 0, fontSize: 13.5, color: "var(--sp-navy)" }}>
         Cover and summary</h4>
       <p style={{ fontSize: 12.5, color: "var(--muted)", margin: 0 }}>
-        These print on the submission pack. The sums build on the value you
-        issue: sub total, less any discount, plus the provisional sums, GST,
-        grand total.
+        These print on the submission pack. The value you send for approval
+        is the offer after any discount: the summary prints the sub total,
+        less the discount, to arrive at it — then the provisional sums, GST
+        and the grand total.
       </p>
 
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap",
@@ -2697,18 +2706,45 @@ function Gate({ t, me, busy, act, value, setValue, note, setNote }) {
           <span style={{ fontSize: 12, color: "var(--muted)" }}>
             The Director and a signatory approve this figure before it goes
             out.</span>
-          {t.snapshot?.dual && Number(t.snapshot.bill_total) > 0 && (
+          {!t.snapshot?.dual && Number(t.snapshot?.bill_total) > 0 && (
             <span style={{ fontSize: 12, flexBasis: "100%" }}>
               The bill comes to{" "}
+              {money(Number(t.snapshot.bill_total).toFixed(2), t.currency)}
+              {Number(t.snapshot.discount) > 0 && (<>
+                ; less the {t.snapshot.discount_label.toLowerCase() === "discount"
+                  ? "discount" : `discount (${t.snapshot.discount_label})`} of{" "}
+                {money(t.snapshot.discount, t.currency)} the offer is</>)}
+              {Number(t.snapshot.discount) > 0 ? " " : " — offer it at "}
               <button style={{ background: "none", border: 0, padding: 0,
                                color: "var(--sp-navy)", fontWeight: 700,
                                cursor: "pointer", textDecoration: "underline" }}
+                      title="Use this figure"
                       onClick={() => setValue(
-                        Number(t.snapshot.bill_total).toFixed(2))}>
-                {money(Number(t.snapshot.bill_total).toFixed(2), "MVR")}</button>
+                        Number(t.snapshot.bill_less_discount).toFixed(2))}>
+                {money(Number(t.snapshot.bill_less_discount).toFixed(2),
+                       t.currency)}</button>
+              {Number(t.snapshot.discount) > 0
+                ? ". The value you send up is the sum after the discount; "
+                  + "the summary prints the bill's total, the discount, and "
+                  + "this figure under them."
+                : ", or type the sum being offered."}</span>)}
+          {t.snapshot?.dual && Number(t.snapshot.bill_total) > 0 && (
+            <span style={{ fontSize: 12, flexBasis: "100%" }}>
+              The bill comes to{" "}
+              {money(Number(t.snapshot.bill_total).toFixed(2), "MVR")}
               {" "}— {money(t.snapshot.bill_total_usd, "USD")} at{" "}
-              {Number(t.snapshot.offer_rate).toFixed(2)} MVR per USD. The
-              rate is approved with the value.</span>)}
+              {Number(t.snapshot.offer_rate).toFixed(2)} MVR per USD
+              {Number(t.snapshot.discount) > 0
+                ? `; less the discount of ${money(t.snapshot.discount, "MVR")} the offer is `
+                : " — offer it at "}
+              <button style={{ background: "none", border: 0, padding: 0,
+                               color: "var(--sp-navy)", fontWeight: 700,
+                               cursor: "pointer", textDecoration: "underline" }}
+                      title="Use this figure"
+                      onClick={() => setValue(
+                        Number(t.snapshot.bill_less_discount).toFixed(2))}>
+                {money(Number(t.snapshot.bill_less_discount).toFixed(2), "MVR")}
+              </button>. The rate is approved with the value.</span>)}
         </div>)}
 
       {t.status === "PD_REVIEW" && (

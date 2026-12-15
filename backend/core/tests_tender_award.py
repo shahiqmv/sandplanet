@@ -303,16 +303,21 @@ class SharesTests(AwardBase):
         t.save()
         TenderProvisionalItem.objects.create(tender=t, label="Signage",
                                              amount=D("1200"))
-        self.out()
+        self.out("23760")            # the bill, 24,000, less the discount
         r = self.award({"project_code": "R-FOH", "packages": [self.foh]})
         a = TenderAward.objects.get()
         # FOH is 4,000 of 24,000 — a sixth
         self.assertEqual((a.discount_share, a.provisional_share),
                          (D("40.00"), D("200.00")))
+        # awarded at the sum offered: its bills less its share of the discount
+        self.assertEqual(a.value_awarded, D("3960.00"))
+        self.assertEqual(a.project.contract_value, D("3960.00"))
         self.assertEqual(D(str(r.data["discount_amount"])), D("200.00"))
         self.assertEqual(D(str(r.data["provisional_items"][0]["amount"])),
                          D("1000.00"))
         s = r.data["snapshot"]
+        # what is left on offer: 20,000 of bills less the 200 of discount
+        self.assertEqual(D(str(s["offer_value"])), D("19800.00"))
         # 20,000 − 200 + 1,000 = 20,800, and 8% GST
         self.assertEqual(D(str(s["grand_total"])), D("22464.00"))
 
@@ -323,7 +328,7 @@ class SharesTests(AwardBase):
         t.save()
         item = TenderProvisionalItem.objects.create(
             tender=t, label="Signage", amount=D("1200"))
-        self.out()
+        self.out("23760")
         self.award({"project_code": "R-FOH", "packages": [self.foh]})
         self.award({"project_code": "R-BOH", "packages": [self.boh]})
         self.assertEqual(self.tender().discount_amount, D("120.00"))
@@ -332,8 +337,12 @@ class SharesTests(AwardBase):
         self.assertEqual(self.tender().discount_amount, D("240.00"))
         item.refresh_from_db()
         self.assertEqual(item.amount, D("1200.00"))
+        # the three awards come to the sum offered, to the cent
+        self.assertEqual(
+            sum(a.value_awarded for a in TenderAward.objects.all()),
+            D("23760.00"))
         s = r.data["snapshot"]
-        self.assertEqual(D(str(s["offer_value"])), D("24000"))
+        self.assertEqual(D(str(s["offer_value"])), D("23760"))
         # 24,000 − 240 + 1,200, and 8% GST: the offer as it went out
         self.assertEqual(D(str(s["grand_total"])), D("26956.80"))
 
@@ -341,8 +350,10 @@ class SharesTests(AwardBase):
         t = self.tender()
         t.discount_amount = D("240")
         t.save()
-        self.out()
+        self.out("23760")
         self.award({"project_code": "RESORT"})
+        self.assertEqual(TenderAward.objects.get().value_awarded,
+                         D("23760.00"))
         self.assertIsNone(TenderAward.objects.get().discount_share)
         self.assertEqual(self.tender().discount_amount, D("240"))
 

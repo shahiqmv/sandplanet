@@ -153,11 +153,15 @@ def award(t, data, actor):
     if value is not None and value <= 0:
         return "The sum awarded must be more than nothing."
     if value is None:
+        # The sum offered is the sum after the discount, so an award at the
+        # sum offered carries its share of the discount with it.
         if not whole:
-            value = offered
+            value = offered - _discount_cut(t, offered, _cents(bill_total))
         elif earlier:
             # what is left of the offer, as it now stands
-            value = offered or svc.still_offered(t, t.value_submitted)
+            left = svc.still_offered(t, t.value_submitted)
+            value = (left if left is not None and left > 0
+                     else offered - (t.discount_amount or ZERO))
         else:
             value = t.value_submitted
     when = data.get("outcome_date") or date.today()
@@ -284,6 +288,15 @@ def _quotes_cited(boq):
             "quote_id", flat=True).distinct())
 
 
+def _discount_cut(t, offered, bill_total):
+    """A part award's share of the offer's discount, by the value of what is
+    awarded."""
+    if not t.discount_amount or bill_total <= 0 or offered <= 0:
+        return ZERO
+    part = min(offered / bill_total, Decimal("1"))
+    return (t.discount_amount * part).quantize(CENT, ROUND_HALF_UP)
+
+
 def _share_out(t, offered, bill_total):
     """Take a part award's share of the offer's discount and provisional
     sums off the tender, by the value of what was awarded. Returns the
@@ -293,7 +306,7 @@ def _share_out(t, offered, bill_total):
         return out
     part = min(offered / bill_total, Decimal("1"))
     if t.discount_amount:
-        cut = (t.discount_amount * part).quantize(CENT, ROUND_HALF_UP)
+        cut = _discount_cut(t, offered, bill_total)
         t.discount_amount -= cut
         out["discount"] = cut
     taken = ZERO

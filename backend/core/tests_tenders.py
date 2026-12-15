@@ -303,16 +303,24 @@ class TenderRegisterTests(GateMixin, TestCase):
         self.client.patch(f"/api/v1/tenders/{t['id']}", {
             "cost_note": "Rates from PO-120", "duration_days": 45,
             "discount_amount": "5000"}, format="json")
+        # the value sent up is the sum after the discount: the bill at its
+        # full total, with a discount on the terms, is sent back
         r = self.client.post(f"/api/v1/tenders/{t['id']}/send-for-approval",
                              {"value": "125000"}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("120,000.00", r.data["detail"])
+        r = self.client.post(f"/api/v1/tenders/{t['id']}/send-for-approval",
+                             {"value": "120000"}, format="json")
         self.assertEqual(r.status_code, 200, r.data)
         s = r.data["snapshot"]
-        self.assertEqual(str(s["offer_value"]), "125000.00")
+        self.assertEqual(str(s["offer_value"]), "120000.00")
         self.assertEqual(str(s["bill_total"]), "125000.000")
+        self.assertTrue(s["bill_matches_offer"])
         self.assertEqual(str(s["estimated_cost"]), "100000.000")
-        self.assertEqual(str(s["markup"]), "25000.000")
-        self.assertEqual(str(s["markup_percent"]), "25.0")
-        self.assertEqual(str(s["margin_percent"]), "20.0")
+        # the markup is what is left after the discount
+        self.assertEqual(str(s["markup"]), "20000.000")
+        self.assertEqual(str(s["markup_percent"]), "20.0")
+        self.assertEqual(str(s["margin_percent"]), "16.7")
         self.assertEqual(str(s["discount"]), "5000.00")
         self.assertEqual(str(s["grand_total"]), "129600.00")  # 8% GST
         self.assertEqual(s["duration_days"], 45)
@@ -320,7 +328,7 @@ class TenderRegisterTests(GateMixin, TestCase):
         # what the Director sees is what the QS sent
         self.client.force_authenticate(self.director)
         got = self.client.get(f"/api/v1/tenders/{t['id']}").data["snapshot"]
-        self.assertEqual(str(got["markup_percent"]), "25.0")
+        self.assertEqual(str(got["markup_percent"]), "20.0")
         self.assertEqual(got["costed_lines"], 2)
 
     # ---- the approval gate ----------------------------------------------
@@ -1054,7 +1062,8 @@ class TenderProcessTests(GateMixin, TestCase):
                         discount_label="Negotiation discount")
         self.assertEqual(r.status_code, 200, r.data)
         t = Tender.objects.get(pk=self.t["id"])
-        t.value_submitted = Decimal("1000000")
+        # the value offered is the sum after the discount
+        t.value_submitted = Decimal("950000")
         t.gst_percent = Decimal("8")
         t.save()
         st = svc.money_stack(t, Decimal("1000000"))
@@ -1065,6 +1074,62 @@ class TenderProcessTests(GateMixin, TestCase):
         self.assertEqual(st["gst"], Decimal("76000.00"))     # 8% of 950,000
         self.assertEqual(st["grand_total"], Decimal("1026000.00"))
 
+    def test_the_discount_is_taken_off_once(self):
+        """An offer sent up at its discounted price printed the discount
+        twice: the value was read as the sub total and the discount taken
+        off it again (owner 2026-12-15). The value is the sum after the
+        discount; the sub total is the value with the discount put back."""
+        from . import tenders as svc
+        from .models import Tender
+        self._patch(discount_amount="12000")
+        t = Tender.objects.get(pk=self.t["id"])
+        t.value_submitted = Decimal("138000")
+        t.gst_percent = Decimal("8")
+        t.save()
+        t.document.status = "SIGNATORY_REVIEW"
+        t.document.save(update_fields=["status"])
+        st = svc.money_stack(t, Decimal("150000"))
+        self.assertEqual((st["subtotal"], st["discount"],
+                          st["after_discount"]),
+                         (Decimal("150000"), Decimal("12000"),
+                          Decimal("138000")))
+        self.assertEqual(st["gst"], Decimal("11040.00"))
+        self.assertEqual(st["grand_total"], Decimal("149040.00"))
+
+    def test_a_sum_offered_that_is_not_the_bill_keeps_its_discount(self):
+        """A round sum offered off a bill that totals something else: the
+        sub total is still the value with the discount put back, and the
+        pack says the bill comes to another figure."""
+        from . import tenders as svc
+        from .models import Tender
+        self._patch(discount_amount="5000")
+        t = Tender.objects.get(pk=self.t["id"])
+        t.value_submitted = Decimal("140000")
+        t.save()
+        t.document.status = "ISSUED"
+        t.document.save(update_fields=["status"])
+        st = svc.money_stack(t, Decimal("150300"))
+        self.assertEqual((st["subtotal"], st["after_discount"]),
+                         (Decimal("145000"), Decimal("140000")))
+
+    def test_while_it_is_being_priced_the_summary_is_worked_from_the_bill(self):
+        """A further revision still carries the value the last one went up
+        at. Until this one is sent up, the bill and the discount on the
+        terms say what it will be."""
+        from . import tenders as svc
+        from .models import Tender
+        self._patch(discount_amount="12000")
+        t = Tender.objects.get(pk=self.t["id"])
+        t.value_submitted = Decimal("151000")     # the last revision's
+        t.save()
+        self.assertEqual(t.document.status, "DRAFT")
+        st = svc.money_stack(t, Decimal("150000"))
+        self.assertEqual((st["subtotal"], st["after_discount"]),
+                         (Decimal("150000"), Decimal("138000")))
+        # no bill priced here: the value is all there is to go on
+        st = svc.money_stack(t, Decimal("0"))
+        self.assertEqual(st["after_discount"], Decimal("151000"))
+
     def test_the_discount_does_not_eat_the_provisional_sums(self):
         """A provisional sum is an allowance to be spent, not our price —
         discounting it would be discounting the client's own money."""
@@ -1074,7 +1139,7 @@ class TenderProcessTests(GateMixin, TestCase):
                     provisional_items=[{"label": "Landscaping",
                                         "amount": "100000"}])
         t = Tender.objects.get(pk=self.t["id"])
-        t.value_submitted = Decimal("1000000")
+        t.value_submitted = Decimal("950000")
         t.gst_percent = Decimal("8")
         t.save()
         st = svc.money_stack(t, Decimal("1000000"))

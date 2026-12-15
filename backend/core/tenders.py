@@ -404,6 +404,19 @@ def send_for_approval(t, data, actor):
     if value is None or value <= 0:
         return "Enter the value being offered before sending it up."
     boq = boq_for(t)
+    discount = t.discount_amount or Decimal("0")
+    if boq is not None and discount > 0:
+        # The value is the price after the discount. Sent up at the bill's
+        # full total with a discount on the terms, the summary would add the
+        # discount on top of the bill before taking it off.
+        bill = Decimal(bill_totals(t, boq)[0]).quantize(CENT, ROUND_HALF_UP)
+        if bill > 0 and abs(value - bill) < CENT:
+            return (f"The value offered is the sum after the discount. The "
+                    f"bill comes to {t.currency} {bill:,.2f}; less the "
+                    f"discount of {discount:,.2f} that is "
+                    f"{t.currency} {bill - discount:,.2f}. Enter that — or "
+                    "take the discount off the Proposal terms if none is "
+                    "being given.")
     if boq is not None:
         from .commercial import cost_summary
         cs = cost_summary(list(boq.items.all()))
@@ -972,7 +985,10 @@ def awarded_off(t):
     if not t.pk or boq_for(t) is None:
         return Decimal("0")
     cur = t.document.current_revision_id
-    return sum((a.offered or Decimal("0") for a in t.awards.all()
+    # the value offered is the sum after the discount, so what an award took
+    # off it is its BOQs less the share of the discount that went with them
+    return sum(((a.offered or Decimal("0")) - (a.discount_share or Decimal("0"))
+                for a in t.awards.all()
                 if a.revision_id == cur and not a.whole), Decimal("0"))
 
 
@@ -1319,6 +1335,24 @@ def bill_totals(t, boq=None):
     return total, sum((r["amount_usd"] for r in rows), Decimal("0"))
 
 
+def being_priced(t, bill_total):
+    """The offer is in drafting on a priced bill: its figures come from the
+    bill, not from the value the last revision went up at."""
+    return (Decimal(bill_total or 0) > 0 and t.pk is not None
+            and t.document.status == "DRAFT")
+
+
+def offered_subtotal(t, bill_total):
+    """The sub total the summary starts from: the value offered with the
+    discount put back, less the BOQs already awarded off this revision — or
+    the bill's own total while it is being priced or no value has been
+    given."""
+    if t.value_submitted is None or being_priced(t, bill_total):
+        return Decimal(bill_total or 0)
+    return (still_offered(t, t.value_submitted)
+            + (t.discount_amount or Decimal("0")))
+
+
 def money_stack(t, bill_total, bill_total_usd=None):
     """Subtotal, discount, provisional sums, GST, grand total.
 
@@ -1326,17 +1360,27 @@ def money_stack(t, bill_total, bill_total_usd=None):
     bill's own total is shown beside it when they differ rather than quietly
     reconciled.
 
+    The value offered is the sum AFTER the discount — the price the Director
+    and the signatory approve, the figure the markup is read on and the
+    contract sum an award carries. The sub total is therefore that value with
+    the discount put back, which on an offer that is its bill less a discount
+    is the bill's own total, and the discount brings it down to the value.
+    Until 2026-12-15 the value was read as the sub total and the discount
+    taken off it again, so an offer sent up at its discounted price printed
+    the discount twice (owner 2026-12-15).
+
+    While the offer is still being priced there is no value for this
+    revision yet — the one on the tender is the last revision's — so the
+    stack is worked from the bill: the bill, less the discount.
+
     The discount comes off the priced work, before the provisional sums are
     added: a provisional sum is an allowance to be spent, not our price, and
     discounting it would be discounting the client's own money. GST is charged
     on what is left, because GST is charged on what the client actually pays
     (owner 2026-09-10).
     """
-    # less the BOQs already awarded off this revision — the stack is of what
-    # is still on offer, and the bill beside it is what is still here
-    sub = (still_offered(t, t.value_submitted)
-           if t.value_submitted is not None else bill_total) or Decimal("0")
     discount = t.discount_amount or Decimal("0")
+    sub = offered_subtotal(t, bill_total)
     after_discount = sub - discount
     items = [{"label": i.label, "amount": i.amount}
              for i in t.provisional_items.all()]
@@ -1401,10 +1445,15 @@ def snapshot(t):
     cost = cs["estimated_cost"]
     # The markup is read on the dollar figures: the bill is priced and
     # costed in USD, and the rufiyaa offer is that price at the offer's rate.
+    # The value is the sum after the discount: with the discount put back it
+    # is the bill's total where the offer is the bill.
+    discount = t.discount_amount or Decimal("0")
+    is_bill = value is not None and abs(value + discount - bill_total) < CENT
     value_usd = None
     if rate is not None and value is not None:
         value_usd = (Decimal(bill_usd).quantize(CENT, ROUND_HALF_UP)
-                     if abs(value - bill_total) < CENT
+                     - (discount / rate).quantize(CENT, ROUND_HALF_UP)
+                     if is_bill
                      else (value / rate).quantize(CENT, ROUND_HALF_UP))
     priced = value_usd if rate is not None else value
     markup = markup_pct = margin_pct = None
@@ -1422,8 +1471,11 @@ def snapshot(t):
         # bill of three-decimal quantities and rates rarely totals to a whole
         # cent, so an exact comparison flagged offers that were the bill's
         # own total (seen on a sample offer, 78,415.54 against 78,415.536).
-        "bill_matches_offer": (value is None or bill_total == 0
-                               or abs(value - bill_total) < CENT),
+        "bill_matches_offer": (value is None or bill_total == 0 or is_bill),
+        # what the bill comes to less the discount: the value to send up
+        # where the offer is the bill
+        "bill_less_discount": (bill_total - discount).quantize(
+            CENT, ROUND_HALF_UP),
         # An MVR offer priced in USD: the rate, and the dollar side.
         "dual": rate is not None, "offer_rate": rate,
         "offer_value_usd": value_usd,
@@ -1777,7 +1829,7 @@ def submission_context(t):
         "bill_compact": split and rate is not None,
         "offered": stack["subtotal"],
         "diverges": (t.value_submitted is not None
-                     and abs(still_offered(t, t.value_submitted) - bill_total)
+                     and abs(stack["subtotal"] - bill_total)
                      >= Decimal("0.01")),
         "stack": stack,
         "terms": [(k, v) for k, v in terms if v],
