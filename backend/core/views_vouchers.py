@@ -209,6 +209,13 @@ def _line_info(line):
 def _line_with_date(line):
     info = _line_info(line)
     info["paid_on"] = line.paid_on
+    rows = info.get("vendor_rows")
+    if rows:
+        # each supplier's own day: one line can pay several, by transfers
+        # on different days, and keeps only the last one's
+        days = vouchers.supplier_paid_days(line)
+        for r in rows:
+            r["paid_on"] = days.get(r["line_id"]) if r["paid"] else None
     return info
 
 
@@ -1194,9 +1201,24 @@ def payment_voucher_action(request, ref, action):
         if not raw:
             return Response({"detail": "Give the date it was paid."},
                             status=400)
+        # one supplier of a purchase request paid on this line, or — none
+        # named — every payment on it
+        row = request.data.get("row_id")
+        if row not in (None, ""):
+            try:
+                row = int(row)
+            except (TypeError, ValueError):
+                row = 0
+            src = line.source_document
+            if (src is None or src.doc_type != "PR"
+                    or row not in vouchers.line_pr_rows(line)):
+                return Response({"detail": "That supplier is not paid on "
+                                 "this line."}, status=400)
+        else:
+            row = None
         paid_on, err = vouchers.payment_date(raw)
         if not err:
-            err = vouchers.redate_payment(line, paid_on, user)
+            err = vouchers.redate_payment(line, paid_on, user, row=row)
     elif action == "set-debit-account":
         # Record (or back-fill) the account a voucher is paid from — a bank
         # account, or cash in hand — allowed at any status; it doesn't move

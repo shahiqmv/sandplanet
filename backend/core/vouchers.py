@@ -1218,7 +1218,21 @@ def _reverse_rows(rows, actor):
             reversal_of=r, actor=actor)
 
 
-def redate_payment(line, on, actor):
+def supplier_paid_days(line):
+    """{purchase row id: the day that supplier's payment stands on} for a
+    voucher line that pays a purchase request. One line can pay several
+    suppliers, each by its own transfer on its own day; the line itself
+    keeps only the day the last of them was paid (accounts 2026-12-16)."""
+    from .models import CostPosting
+    out = {}
+    for r in _live_rows(CostPosting.objects.filter(
+            voucher_line=line, state="PAID", document_line__isnull=False)):
+        if r.document_line_id not in out or r.posted_on > out[r.document_line_id]:
+            out[r.document_line_id] = r.posted_on
+    return out
+
+
+def redate_payment(line, on, actor, row=None):
     """Put a recorded payment on the day it actually left the bank
     (accounts 2026-12-02: a slip filed days after the transfer dated the
     payment the day it was filed, and the books with it, so the bank
@@ -1227,24 +1241,36 @@ def redate_payment(line, on, actor):
     Nothing is edited: each of the payment's rows is reversed on the day it
     stood on and posted again on the right one, and the dates the payment
     gave its source — the line, the requisition, the payable and what it
-    paid for — move with it. The books follow on their next run. Returns an
-    error, or None."""
+    paid for — move with it. The books follow on their next run.
+
+    `row` names one supplier of a purchase request paid on this line: only
+    that supplier's payment moves. A line made before each supplier had a
+    voucher line of its own pays several, on different days, and shows only
+    the last one's — the others could not be reached (accounts 2026-12-16).
+    Returns an error, or None."""
     from . import ledger
     from .models import CostPosting
     pv = line.voucher
     if pv.is_void:
         return "This voucher is void."
-    rows = list(_live_rows(CostPosting.objects.filter(voucher_line=line)))
+    every = list(_live_rows(CostPosting.objects.filter(voucher_line=line)))
+    rows = ([r for r in every if r.document_line_id == row]
+            if row is not None else every)
+    if row is not None and not rows:
+        return ("That supplier has no payment recorded on this line whose "
+                "date can be changed here.")
     if line.paid_amount is None and not rows:
         if _source_paid(line):
             return ("This payment was recorded before payments were tied to "
                     "their voucher line — its date can't be changed here.")
         return "Nothing has been paid on this line yet."
     was = line.paid_on
-    if was == on and all(r.posted_on == on for r in rows):
+    if ((row is not None or was == on)
+            and all(r.posted_on == on for r in rows)):
         return f"It is already dated {on:%d %b %Y}."
     lock = ledger.lock_date()
-    stood = [r.posted_on for r in rows] + ([was] if was else [])
+    stood = [r.posted_on for r in rows] + (
+        [was] if was and row is None else [])
     if lock and any(d <= lock for d in stood):
         return (f"The books are closed up to {lock:%d %b %Y}, and this "
                 "payment is inside that.")
@@ -1270,7 +1296,11 @@ def redate_payment(line, on, actor):
             costing.post(amount=r.amount, posted_on=on, book=r.book,
                          vehicle=r.vehicle, voucher_line=line, **links)
         if was is not None:
-            line.paid_on = on
+            # one supplier of several moved: the line was paid the day the
+            # last of them was
+            line.paid_on = on if row is None else max(
+                on if r.document_line_id == row else r.posted_on
+                for r in every)
             line.save(update_fields=["paid_on"])
         # what took its date from this payment
         if line.source_payable_id:
@@ -1289,9 +1319,16 @@ def redate_payment(line, on, actor):
             if pr.paid_date == was:
                 pr.paid_date = on
                 pr.save(update_fields=["paid_date"])
+    stood_on = sorted({r.posted_on for r in rows})
     audit("document", pv.id, "PAYMENT_REDATED", actor=actor,
           detail={"ref": pv.ref, "line": line.id,
-                  "from": was.isoformat() if was else None,
+                  # the day, or days, the payment stood on
+                  "from": (stood_on[0].isoformat() if len(stood_on) == 1
+                           else was.isoformat() if was and row is None
+                           else None),
+                  "days": [d.isoformat() for d in stood_on],
+                  **({"row": row, "supplier": rows[0].document_line.vendor}
+                     if row is not None else {}),
                   "to": on.isoformat()})
     return None
 

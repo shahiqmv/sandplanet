@@ -283,6 +283,101 @@ class PurchasePaymentTests(Books, PrCostingBase):
         # the payment can still be voided with its voucher
         self.assertIsNone(vouchers._cannot_unpay(line))
 
+    # ---- one line, several suppliers, each paid on its own day ------------------
+
+    def two_on_one_line(self):
+        """A voucher line paying two suppliers — as vouchers were made
+        before each had its own — one slip filed late and dated the day it
+        was filed, the other dated the day the money left."""
+        pv = self.voucher(self.a, also=[self.b])
+        self.assertEqual(self.pay(self.a, "BLAZ-A",
+                                  paid_date=str(TODAY)).status_code, 200)
+        self.assertEqual(self.pay(self.b, "BLAZ-B",
+                                  paid_date=str(CHECKED)).status_code, 200)
+        return pv, PaymentVoucherLine.objects.get(voucher__ref=pv)
+
+    def days(self):
+        return {r.document_line.vendor: r.posted_on for r in self.paid_rows()}
+
+    def test_each_supplier_on_a_line_shows_the_day_it_was_paid(self):
+        """The line keeps the day its last supplier was paid; the first
+        stood on another day and nothing on the voucher said so."""
+        pv, line = self.two_on_one_line()
+        self.assertEqual(line.paid_on, CHECKED)
+        self.client.force_authenticate(self.finance)
+        d = self.client.get(f"/api/v1/payment-vouchers/{pv}").data["lines"][0]
+        self.assertEqual(d["paid_on"], CHECKED)
+        self.assertEqual({r["vendor"]: r["paid_on"] for r in d["vendor_rows"]},
+                         {"Vendor A": TODAY, "Vendor B": CHECKED})
+
+    def test_the_line_can_be_put_on_the_day_it_already_shows(self):
+        """Accounts wanted every supplier on the day the line showed — the
+        last one's — and that is a change: the others are not on it."""
+        pv, line = self.two_on_one_line()
+        r = self.act_pv(pv, "payment-date", self.finance, line_id=line.id,
+                        paid_date=str(CHECKED))
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self.days(), {"Vendor A": CHECKED,
+                                       "Vendor B": CHECKED})
+        self.assertEqual(costing.document_net(self.pr, "PAID"), D("12000"))
+        # and now it is where it was asked to be
+        r = self.act_pv(pv, "payment-date", self.finance, line_id=line.id,
+                        paid_date=str(CHECKED))
+        self.assertIn("already dated", r.data["detail"])
+        # the books: one entry, on the one day, a bank line for each
+        self.post("purchases")
+        paid = [x for x in self.entries("P_PR")
+                if x.source_ref.startswith("PRP")]
+        self.assertEqual([x.date for x in paid], [CHECKED])
+        self.assertEqual(ledger.balance_of(self.bank), D("-12000.00"))
+
+    def test_one_suppliers_payment_is_moved_and_the_others_stay(self):
+        pv, line = self.two_on_one_line()
+        self.post("purchases")
+        on = CHECKED - timedelta(days=1)
+        r = self.act_pv(pv, "payment-date", self.finance, line_id=line.id,
+                        row_id=self.a.id, paid_date=str(on))
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self.days(), {"Vendor A": on, "Vendor B": CHECKED})
+        self.assertEqual({v["vendor"]: v["paid_on"]
+                          for v in r.data["lines"][0]["vendor_rows"]},
+                         {"Vendor A": on, "Vendor B": CHECKED})
+        # the line was paid the day the last of them was
+        line.refresh_from_db()
+        self.assertEqual(line.paid_on, CHECKED)
+        # the same day again is no change; a supplier not on the line is refused
+        r = self.act_pv(pv, "payment-date", self.finance, line_id=line.id,
+                        row_id=self.a.id, paid_date=str(on))
+        self.assertIn("already dated", r.data["detail"])
+        r = self.act_pv(pv, "payment-date", self.finance, line_id=line.id,
+                        row_id=999999, paid_date=str(on))
+        self.assertEqual(r.status_code, 400)
+        # the books follow: each supplier's transfer on its own day
+        self.post("purchases")
+        paid = [x for x in self.entries("P_PR")
+                if x.source_ref.startswith("PRP")]
+        self.assertEqual(
+            sorted((x.date, l.party) for x in paid
+                   for l in x.lines.filter(account=self.bank)),
+            [(on, "Vendor A"), (CHECKED, "Vendor B")])
+        self.assertEqual(ledger.balance_of(self.bank), D("-12000.00"))
+
+    def test_a_supplier_paid_on_a_line_still_open_can_be_redated(self):
+        """The line has no day of its own until its last supplier is paid."""
+        pv = self.voucher(self.a, also=[self.b])
+        self.pay(self.a, "BLAZ-A", paid_date=str(TODAY))
+        line = PaymentVoucherLine.objects.get(voucher__ref=pv)
+        self.assertIsNone(line.paid_on)
+        r = self.act_pv(pv, "payment-date", self.finance, line_id=line.id,
+                        row_id=self.b.id, paid_date=str(CHECKED))
+        self.assertEqual(r.status_code, 400)        # B is not paid yet
+        r = self.act_pv(pv, "payment-date", self.finance, line_id=line.id,
+                        row_id=self.a.id, paid_date=str(CHECKED))
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self.days(), {"Vendor A": CHECKED})
+        line.refresh_from_db()
+        self.assertIsNone(line.paid_on)
+
     def test_a_line_not_paid_has_no_date_to_change(self):
         pv = self.voucher(self.a)
         line = PaymentVoucherLine.objects.get(voucher__ref=pv)

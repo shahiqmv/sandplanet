@@ -683,6 +683,10 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
                                 paidOn={<PaidOn l={l} busy={busy}
                                   onSave={(on) => redate(pv.ref, l.line_id,
                                                          on)} />}
+                                rowPaidOn={(row) => (
+                                  <PaidOn l={row} busy={busy} short
+                                    onSave={(on) => redate(pv.ref, l.line_id,
+                                                           on, row.line_id)} />)}
                                 fields={(row) => payFormFields({
                                   onSave: () => payVendor(l.ref,
                                                           row.line_id) })} />
@@ -787,9 +791,12 @@ export default function PaymentVouchersPage({ me, onOpenDoc, openRef }) {
     setPaySlip(null); setPayDate("");
   };
   // A payment recorded on the wrong day, put on the day the money left.
-  const redate = (pvRef, lineId, on) => run(async () => {
+  // `rowId` names one supplier of a purchase request paid on the line;
+  // without it every payment on the line moves.
+  const redate = (pvRef, lineId, on, rowId) => run(async () => {
     await api(`/payment-vouchers/${pvRef}/actions/payment-date`,
-              { method: "POST", body: { line_id: lineId, paid_date: on } });
+              { method: "POST", body: { line_id: lineId, paid_date: on,
+                                        ...(rowId ? { row_id: rowId } : {}) } });
     refreshVoucher(pvRef);
   });
 
@@ -1439,19 +1446,38 @@ function VoucherModal({ pv, onClose, error, children }) {
 // The day a line was paid, and — for a slip filed days after the transfer —
 // the way to put it right (accounts 2026-12-02). The books are re-dated on
 // their next run.
-function PaidOn({ l, busy, onSave }) {
+//
+// A purchase request's line can pay several suppliers, each by its own
+// transfer on its own day, and the line keeps only the day the last was
+// paid. Each supplier then shows its own day with its own way to change it
+// (`short`), and the line says so when they differ: accounts saw 12 Nov on
+// a line whose other five suppliers stood on the 17th, and could not move
+// them because the date they wanted was the one already shown
+// (2026-12-16).
+function PaidOn({ l, busy, onSave, short }) {
   const [on, setOn] = useState(null);       // null = not editing
   if (!l.paid_on) return null;
   const link = { border: "none", background: "none", padding: 0,
                  cursor: "pointer", color: "var(--link, var(--sky))", fontSize: 12.5,
                  fontFamily: "inherit" };
+  // the suppliers of a line, where they were not all paid on one day
+  const days = [...new Set((l.vendor_rows || []).map((r) => r.paid_on)
+    .filter(Boolean))].sort();
+  const several = (l.vendor_rows || []).filter((r) => r.paid_on).length > 1;
+  const mixed = days.length > 1;
   if (on == null) return (
     <span style={{ fontSize: 12.5, color: "var(--muted)",
                    whiteSpace: "nowrap" }}>
-      paid on {shortDate(l.paid_on)}{" · "}
-      <button style={link} onClick={() => setOn(l.paid_on)}
-              title={"The day the money left the bank, if that was not the "
-                     + "day shown"}>change date</button>
+      {short ? shortDate(l.paid_on)
+        : mixed ? `paid ${shortDate(days[0])} to ${shortDate(days[days.length - 1])}`
+        : `paid on ${shortDate(l.paid_on)}`}{" · "}
+      <button style={link} onClick={() => setOn(mixed ? days[0] : l.paid_on)}
+              title={several
+                ? "Put every supplier's payment on this line on one day. To "
+                  + "move one supplier's, use the date beside it."
+                : "The day the money left the bank, if that was not the "
+                  + "day shown"}>
+        {several ? "change all" : "change date"}</button>
     </span>
   );
   return (
@@ -1460,7 +1486,8 @@ function PaidOn({ l, busy, onSave }) {
       <input type="date" value={on} max={todayIso()}
              onChange={(e) => setOn(e.target.value)}
              style={{ ...inputStyle, padding: "2px 6px", width: 140 }} />
-      <button style={link} disabled={busy || !on || on === l.paid_on}
+      <button style={link}
+              disabled={busy || !on || (on === l.paid_on && !mixed)}
               onClick={async () => { await onSave(on); setOn(null); }}>
         Save</button>
       <button style={{ ...link, color: "var(--muted)" }}
@@ -1498,7 +1525,9 @@ function PayLinePyr({ l, payKey, startPay, form, paidOn }) {
 }
 
 // A PR line expands to its vendor rows for the disbursement panel
-function PayLinePr({ l, payKey, startPay, fields, paidOn }) {
+function PayLinePr({ l, payKey, startPay, fields, paidOn, rowPaidOn }) {
+  // each supplier's own day, where the line pays more than one
+  const each = (l.vendor_rows || []).length > 1;
   return (
     <div>
       <div style={{ display: "flex", gap: 10, alignItems: "center",
@@ -1535,8 +1564,12 @@ function PayLinePr({ l, payKey, startPay, fields, paidOn }) {
                   )}</td>
                 <td style={{ ...td, borderTop: "none" }}>
                   {row.paid ? (
-                    <span style={{ color: "var(--green-fg)", fontSize: 13 }}>
-                      ✓ paid · {row.payment_ref}</span>
+                    <span style={{ display: "inline-flex", gap: 10,
+                                   alignItems: "center", flexWrap: "wrap" }}>
+                      <span style={{ color: "var(--green-fg)", fontSize: 13 }}>
+                        ✓ paid · {row.payment_ref}</span>
+                      {each && rowPaidOn && rowPaidOn(row)}
+                    </span>
                   ) : payKey === key ? (
                     fields(row)
                   ) : (
