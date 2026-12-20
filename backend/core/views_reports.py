@@ -27,9 +27,9 @@ def report_list(request):
                      "description": r.description,
                      "company_only": r.company_only}
                     for r in rp.reports().values()
-                    if user.excom or not r.company_only],
+                    if rp.reads_company(user) or not r.company_only],
         "sites": [_site_row(s) for s in rp.allowed_sites(user)],
-        "company": bool(user.excom),
+        "company": rp.reads_company(user),
         "default_from": start, "default_to": end,
     })
 
@@ -48,7 +48,7 @@ def _context(user, key, params):
         return None, Response({"detail": "This report is company-wide only."},
                               status=400)
     if want == "all":
-        if not user.excom:
+        if not rp.reads_company(user):
             return None, Response({"detail": "Company-wide reports are for "
                                              "the executive committee."},
                                   status=403)

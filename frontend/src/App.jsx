@@ -236,8 +236,10 @@ const NAV_GROUPS = [
   // Management reports: the named ExCom members (me.excom, a pseudo-role
   // here) and site PMs for their own sites — nobody else, Admin included
   // (owner 2026-11-07). The API scopes the sites.
-  { key: "reportsGrp", label: "Reports", roles: ["EXCOM", "PM"],
-    subs: [["reports", "Reports", ["EXCOM", "PM"]]] },
+  // Admin reads them as an ExCom member does: nothing is closed to Admin
+  // (owner 2026-12-20).
+  { key: "reportsGrp", label: "Reports", roles: ["EXCOM", "PM", "ADMIN"],
+    subs: [["reports", "Reports", ["EXCOM", "PM", "ADMIN"]]] },
   { key: "finance", label: "Finance",
     roles: ["FINANCE", "SIGNATORY", "ADMIN", "DIRECTOR", "QS", "PA"],
     subs: [["finance-dash", "Dashboard", ["FINANCE", "ADMIN", "SIGNATORY"]],
@@ -1650,7 +1652,8 @@ export default function App() {
           {/* Open to every role — see the nav note: reporting must not be
               gated. The API scopes the register to the user's own sites. */}
           {!docView && !openSite && hoPage === "reports"
-            && (me.excom || me.role === "PM") && <ReportsPage />}
+            && (me.excom || ["PM", "ADMIN"].includes(me.role))
+            && <ReportsPage />}
           {!docView && !openSite && hoPage === "hse" && (
             <HsePage me={me} sites={sites} key={inductionId || "hse"}
                      initialTab={inductionId ? "inductions" : undefined}

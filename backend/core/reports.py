@@ -8,8 +8,9 @@ an entry in REPORTS; nothing about the page, the PDF or the workbook changes.
 
 Who reads them is deliberately narrow: the named ExCom members (User.excom)
 see every site and the company as a whole; a PM sees the reports of the sites
-they are a current PM of, and nothing company-wide. Everyone else, Admin
-included, is refused.
+they are a current PM of, and nothing company-wide. Everyone else is refused
+— except Admin, who reads everything an ExCom member does: nothing in Planet
+is closed to Admin (owner 2026-12-20, reversing the rule of 2026-11-07).
 
 Money is reported in USD, MVR converted at the company rate (fx.py), the same
 convention as the project financials.
@@ -64,16 +65,23 @@ class Context:
         the Director (owner 2026-11-07: "PD can see salaries" in reports).
         A PM sees site totals only, never one person's pay."""
         u = self.user
-        return bool(u.excom and (u.role in PAY_ROLES or u.role == "DIRECTOR"))
+        return bool(reads_company(u)
+                    and (u.role in PAY_ROLES or u.role == "DIRECTOR"))
+
+
+def reads_company(user):
+    """Every site and the company as a whole: the executive committee, and
+    Admin, to whom nothing is closed (owner 2026-12-20)."""
+    return bool(user.excom or user.has_role("ADMIN"))
 
 
 def is_reader(user):
-    return bool(user.excom or user.role == "PM")
+    return bool(reads_company(user) or user.role == "PM")
 
 
 def allowed_sites(user):
     """The sites this person may run a site report for."""
-    if user.excom:
+    if reads_company(user):
         return list(Site.objects.order_by("code"))
     if user.role == "PM":
         return list(Site.objects.filter(

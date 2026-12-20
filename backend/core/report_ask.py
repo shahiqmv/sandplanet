@@ -217,7 +217,7 @@ class Tools:
     def _scope(self, scope):
         want = (scope or "").strip()
         if want.lower() == "all":
-            if not self.user.excom:
+            if not rp.reads_company(self.user):
                 raise AskError("This reader may run site reports only, not "
                                "company-wide ones.")
             return list(self.sites), True
@@ -459,14 +459,15 @@ def _opening(user, rep, question):
     report is cached: every follow-up on the thread reads it again."""
     tools = Tools(user)
     today = timezone.localdate()
-    ctx = rp.Context(user=user, sites=tools.sites, company=bool(user.excom),
+    whole = rp.reads_company(user)
+    ctx = rp.Context(user=user, sites=tools.sites, company=whole,
                      start=today, end=today)
     sites = ", ".join(f"{s.code} ({s.name})" for s in tools.sites)
     facts = (f"Today is {today:%d %B %Y}. The reader is "
              f"{user.full_name or user.username}, role {user.role}"
              f"{', ExCom' if user.excom else ''}. Sites they may report on: "
              f"{sites or 'none'}"
-             f"{'; and the company as a whole' if user.excom else ''}. "
+             f"{'; and the company as a whole' if whole else ''}. "
              + ("They may see individual pay. " if ctx.sees_pay else
                 "They may NOT see individual pay — site totals only. ")
              + f"Company rate: MVR {fx.usd_rate()} per USD.")

@@ -43,11 +43,30 @@ class ReportCase(TestCase):
 
 
 class AccessTests(ReportCase):
-    def test_only_excom_and_pms_read_reports(self):
-        for u in (self.fin, self.admin):
-            self.assertEqual(self.get(u, "/api/v1/reports").status_code, 403)
-            self.assertEqual(self.report(u, "revenue", self.sjr.id).status_code,
-                             403)
+    def test_only_excom_pms_and_admin_read_reports(self):
+        self.assertEqual(self.get(self.fin, "/api/v1/reports").status_code,
+                         403)
+        self.assertEqual(self.report(self.fin, "revenue",
+                                     self.sjr.id).status_code, 403)
+
+    def test_nothing_is_closed_to_admin(self):
+        """Admin reads what an ExCom member does, without being named to the
+        committee (owner 2026-12-20)."""
+        self.assertFalse(self.admin.excom)
+        d = self.get(self.admin, "/api/v1/reports").data
+        self.assertTrue(d["company"])
+        self.assertEqual([s["code"] for s in d["sites"]], ["SJR", "VKR"])
+        self.assertEqual({r["key"] for r in d["reports"]},
+                         {r["key"] for r in
+                          self.get(self.qs, "/api/v1/reports").data["reports"]})
+        self.assertEqual(self.report(self.admin, "revenue",
+                                     self.sjr.id).status_code, 200)
+        self.assertEqual(self.report(self.admin, "revenue",
+                                     "all").status_code, 200)
+        from . import reports as rp
+        ctx = rp.Context(user=self.admin, sites=[self.sjr], company=True,
+                         start=date.today(), end=date.today())
+        self.assertTrue(ctx.sees_pay)
 
     def test_excom_sees_every_site_and_the_company(self):
         d = self.get(self.qs, "/api/v1/reports").data
