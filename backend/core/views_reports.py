@@ -163,3 +163,41 @@ def report_asks(request):
     items = list(qs.order_by("-started_at")[:40])
     items.reverse()
     return Response({"analyses": [ask.payload(a) for a in items]})
+
+
+# ---- manpower across the company (owner 2026-12-16) ------------------------
+
+@api_view(["GET"])
+def manpower_board(request):
+    """Every site's men for one day: on the books, at work, away; by
+    category; the last thirty days; and what is waiting. `?day=` for a day
+    gone by, `?export=pdf|xlsx` for the same page on paper."""
+    from . import manpower_board as mb
+    user = request.user
+    if not mb.can_read(user):
+        return Response({"detail": "The manpower page is for the Director, "
+                                   "the signatories, HR, Finance and a "
+                                   "site's own PM."}, status=403)
+    day, err = mb.parse_day(request.GET.get("day"))
+    if err:
+        return Response({"detail": err}, status=400)
+    b = mb.board(user, day)
+    fmt = request.GET.get("export") or ""
+    if not fmt:
+        return Response(b)
+    rep = mb.as_report(b)
+    audit("report", user.id, "REPORT_RUN", actor=user,
+          detail={"report": "manpower-status", "scope": b["scope"],
+                  "from": str(day), "to": str(day), "format": fmt})
+    base = f"manpower-{day}"
+    if fmt == "xlsx":
+        resp = HttpResponse(
+            rp.workbook(rep),
+            content_type="application/vnd.openxmlformats-officedocument."
+                         "spreadsheetml.sheet")
+        resp["Content-Disposition"] = f'attachment; filename="{base}.xlsx"'
+        return resp
+    if fmt == "pdf":
+        from .views_payroll import _pdf_response
+        return _pdf_response(rp.pdf_html(rep, user), f"{base}.pdf")
+    return Response({"detail": "Export as pdf or xlsx."}, status=400)

@@ -217,7 +217,9 @@ def workbook(rep):
     ws.title = "Summary"
     ws["A1"] = rep["title"]
     ws["A1"].font = Font(bold=True, size=14)
-    ws["A2"] = f"{rep['scope']}  |  {rep['period']}  |  {rep['currency']}"
+    # a report of people, not money, names no currency
+    ws["A2"] = "  |  ".join(x for x in (rep["scope"], rep["period"],
+                                        rep["currency"]) if x)
     r = 4
     for k in rep["kpis"]:
         ws.cell(row=r, column=1, value=k["label"]).font = Font(bold=True)
@@ -299,5 +301,5 @@ def pdf_html(rep, user):
         "subline": f"{rep['scope']}  |  {rep['period']}"
                    + (f" ({rep['months']} months)" if rep.get("months", 1) > 1
                       else "")
-                   + f"  |  {rep['currency']}",
+                   + (f"  |  {rep['currency']}" if rep["currency"] else ""),
     })

@@ -607,6 +607,8 @@ urlpatterns = [
     path("permits/batch-renew", hr.permit_batch_renew,
          name="permit-batch-renew"),
     # Management reports: ExCom and site PMs (owner 2026-11-07)
+    # Manpower across the company, one page for a day (owner 2026-12-16)
+    path("manpower/board", reports_api.manpower_board, name="manpower-board"),
     path("reports", reports_api.report_list, name="reports"),
     # Ask Claude about a report (owner 2026-11-09); before <str:key>
     path("reports/ask", reports_api.report_ask, name="report-ask"),

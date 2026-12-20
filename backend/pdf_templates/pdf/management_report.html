@@ -57,6 +57,6 @@
 {% if rep.notes %}
 <ul class="notes">{% for n in rep.notes %}<li>{{ n }}</li>{% endfor %}</ul>
 {% endif %}
-<div class="prepared">Prepared by {{ prepared_by }} on {{ prepared_on|date:"j M Y" }} · amounts in {{ rep.currency }}, to the nearest dollar (the Excel copy has cents)</div>
+<div class="prepared">Prepared by {{ prepared_by }} on {{ prepared_on|date:"j M Y" }}{% if rep.currency %} · amounts in {{ rep.currency }}, to the nearest dollar (the Excel copy has cents){% endif %}</div>
 </body>
 </html>

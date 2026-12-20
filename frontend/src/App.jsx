@@ -48,6 +48,7 @@ import SubcontractorsPanel from "./SubcontractorsPanel.jsx";
 import UnitTrackerPage from "./UnitTrackerPage.jsx";
 import DMAPage from "./DMAPage.jsx";
 import ManpowerPage from "./ManpowerPage.jsx";
+import ManpowerBoard from "./ManpowerBoard.jsx";
 import ProjectPage from "./ProjectPage.jsx";
 import PaymentRequestForm from "./PaymentRequestForm.jsx";
 import PaymentRequestView from "./PaymentRequestView.jsx";
@@ -119,6 +120,9 @@ const RECEIVABLE_ROLES = ["FINANCE", "DIRECTOR", "ADMIN", "QS", "PA",
                           "SIGNATORY"];
 const COMMERCIAL_PAGES = ["commercial", "claims-register",
                           "variations-register", "commercial-deadlines"];
+const MANPOWER_ROLES = ["DIRECTOR", "SIGNATORY", "HO_HR", "FINANCE", "ADMIN",
+                        "PM"];
+
 const NAV_GROUPS = [
   // Not everything in the queue is an approval (DMA issues, MRs to
   // action, payments) — "My Tasks", not "Approvals" (owner, 2026-07-08)
@@ -258,7 +262,11 @@ const NAV_GROUPS = [
                                          "SIGNATORY"]]] },
   { key: "people", label: "People",
     roles: ["HO_HR", "FINANCE", "DIRECTOR", "ADMIN", "PM", "PA", "SIGNATORY"],
-    subs: [["hr", "HR Dashboard", ["HO_HR", "FINANCE", "ADMIN", "PA",
+    // Manpower across every site on one page (owner 2026-12-16): the
+    // Director, the signatories, HR, Finance and Admin read all of it, a PM
+    // the sites they are a current PM of. The backend holds the rule.
+    subs: [["manpower", "Manpower", MANPOWER_ROLES],
+           ["hr", "HR Dashboard", ["HO_HR", "FINANCE", "ADMIN", "PA",
                                    "SIGNATORY"]],
            ["onboarding", "Onboarding", ["HO_HR", "DIRECTOR", "ADMIN", "PM",
                                          "PA", "SIGNATORY"]],
@@ -507,7 +515,7 @@ function SiteTile({ s, onOpen }) {
   );
 }
 
-function SiteList({ sites, onOpen }) {
+function SiteList({ sites, onOpen, onManpower }) {
   const [live, setLive] = useState(null);
   useEffect(() => {
     api("/sites/summary").then((d) => setLive(d.sites)).catch(() => {});
@@ -530,9 +538,19 @@ function SiteList({ sites, onOpen }) {
 
   return (
     <section style={card}>
-      <h2 style={{ marginTop: 0, color: "var(--sp-navy)", fontSize: 17 }}>
-        Sites &amp; projects
-      </h2>
+      <div style={{ display: "flex", alignItems: "baseline", gap: 12,
+                    flexWrap: "wrap" }}>
+        <h2 style={{ marginTop: 0, color: "var(--sp-navy)", fontSize: 17 }}>
+          Sites &amp; projects
+        </h2>
+        {/* the count on a tile is one site's; every site's men on one page
+            is its own page (owner 2026-12-16) */}
+        {onManpower && (
+          <a href="#" onClick={(e) => { e.preventDefault(); onManpower(); }}
+             style={{ marginLeft: "auto", fontSize: 13 }}>
+            Manpower across all sites →</a>
+        )}
+      </div>
       {bands.map(([title, list]) => (
         <div key={title} style={{ marginBottom: 16 }}>
           <div style={{ fontSize: 11, fontWeight: 700, color: "#6b7a86",
@@ -1109,6 +1127,9 @@ export default function App() {
                             || (!docView && hoPage === "tenders")
                             || (!docView && COMMERCIAL_PAGES.includes(hoPage)))
                            ? 1500
+                         // every site is a column of the category table
+                         : (!docView && hoPage === "manpower")
+                           ? 1300
                          : (!docView && hoPage === "employees")
                            ? 1300
                          // Nine columns since the application reference and
@@ -1319,6 +1340,15 @@ export default function App() {
             <PortfolioPage refresh={refresh}
                            onOpenProject={(id) => setDocView({
                              mode: "project", projectId: id })} />
+          )}
+          {!docView && !openSite && MANPOWER_ROLES.includes(me.role) &&
+            hoPage === "manpower" && (
+            <ManpowerBoard
+              onOpenSite={(id) => {
+                const site = sites.find((x) => x.id === id);
+                if (site) { setOpenSite(site);
+                            setDocView({ mode: "manpower" }); }
+              }} />
           )}
           {!docView && !openSite &&
             ["HO_HR", "FINANCE", "ADMIN", "PA", "SIGNATORY"].includes(me.role) &&
@@ -1979,7 +2009,9 @@ export default function App() {
           )}
           {!docView && !openSite &&
             (!showHoNav || hoPage === "sites") && (
-            <SiteList sites={sites} onOpen={setOpenSite} />
+            <SiteList sites={sites} onOpen={setOpenSite}
+                      onManpower={MANPOWER_ROLES.includes(me.role)
+                        ? () => setHoPage("manpower") : null} />
           )}
         </main>
         </div>
