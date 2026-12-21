@@ -2173,6 +2173,93 @@ def document_attachment_delete(request, ref, pk):
     return Response(status=204)
 
 
+# ===== The signed copy =====
+
+# An inspection request is printed, taken to the inspection and signed there
+# by the client's inspector; a submittal comes back from the consultant
+# stamped and signed. The result is typed into Planet, but the paper itself
+# had nowhere to go: files were taken on a draft only, and a document the
+# client has is no longer a draft (owner 2026-12-21). From the day it is
+# issued the site can file the signed copy against it — with the result, or
+# whenever the paper reaches the office.
+SIGNED_COPY_STATES = {"ISSUED", "APPROVED", "APPROVED_WITH_COMMENTS",
+                      "REVISE_RESUBMIT", "REJECTED", "CLOSED_BY_PM", "CLOSED"}
+
+
+def _signed_copy_gate(request, doc):
+    if doc.doc_type not in submittals.TYPES:
+        return Response({"detail": "A signed copy is kept on an inspection "
+                                   "request or a submittal."}, status=400)
+    if not _can(request, doc.doc_type, SITE_TEAM):
+        return Response({"detail": "The site team files the signed copy."},
+                        status=403)
+    if doc.is_void:
+        return Response({"detail": "Document is void."}, status=400)
+    return None
+
+
+@api_view(["POST"])
+@parser_classes([MultiPartParser, FormParser])
+def document_signed_copy(request, ref):
+    """File the signed copy: a scanned PDF, or photos of each page, which
+    are joined into one PDF in the order given."""
+    from . import signed_sheets
+    doc, err = _get_scoped_document(request, ref)
+    if err:
+        return err
+    err = _signed_copy_gate(request, doc)
+    if err:
+        return err
+    if doc.status not in SIGNED_COPY_STATES:
+        return Response({"detail": "The signed copy is filed once the "
+                                   "document has been issued to the client."},
+                        status=400)
+    files = request.FILES.getlist("files") or request.FILES.getlist("file")
+    pdf, msg = signed_sheets.join(files)
+    if msg:
+        return Response({"detail": msg}, status=400)
+    rev = doc.current_revision
+    # a name of its own each time: the store keeps one file per name
+    name = (f"{doc.ref}-{rev.rev_label}-signed-"
+            f"{timezone.now():%Y%m%d-%H%M%S}.pdf")
+    attachment = Attachment(
+        document=doc, revision=rev, kind="SIGNED_COPY", file_name=name,
+        content_type="application/pdf", size_bytes=pdf.size,
+        caption=f"Filed by {request.user.full_name}",
+        uploaded_by=request.user)
+    attachment.file.save(name, pdf, save=False)
+    attachment.save()
+    audit("document", doc.id, "SIGNED_COPY_FILED", actor=request.user,
+          detail={"ref": doc.ref, "rev": rev.rev_label, "file": name,
+                  "from": [f.name for f in files][:12]})
+    doc.refresh_from_db()
+    return Response(DocumentSerializer(doc, context={"request": request}).data,
+                    status=201)
+
+
+@api_view(["DELETE"])
+def document_signed_copy_delete(request, ref, pk):
+    """Take a signed copy off — the wrong scan, or another document's."""
+    doc, err = _get_scoped_document(request, ref)
+    if err:
+        return err
+    err = _signed_copy_gate(request, doc)
+    if err:
+        return err
+    attachment = doc.attachments.filter(pk=pk, kind="SIGNED_COPY").first()
+    if attachment is None:
+        return Response({"detail": "No such signed copy on this document."},
+                        status=404)
+    stored, name = attachment.file, attachment.file_name
+    attachment.delete()
+    if stored:
+        stored.delete(save=False)
+    audit("document", doc.id, "SIGNED_COPY_REMOVED", actor=request.user,
+          detail={"ref": doc.ref, "file": name})
+    doc.refresh_from_db()
+    return Response(DocumentSerializer(doc, context={"request": request}).data)
+
+
 # ===== Lists, registers, dashboards =====
 
 

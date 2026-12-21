@@ -259,7 +259,16 @@ export default function SubmittalsPage({ site, project, me, onOpenDoc,
                       || <span style={{ color: "var(--faint)" }}>—</span>}
                   </td>
                   <td style={td}>{subjectOf(d).slice(0, 90)}</td>
-                  <td style={{ ...td, textAlign: "right" }}>
+                  <td style={{ ...td, textAlign: "right",
+                               whiteSpace: "nowrap" }}>
+                    {(d.attachments || []).some(
+                      (a) => a.kind === "SIGNED_COPY") && (
+                      <span title="The signed copy is filed"
+                            style={{ fontSize: 11.5, color: "#1e7a3c",
+                                     marginRight: 8 }}>
+                        ✓ signed copy
+                      </span>
+                    )}
                     <StatusChip status={d.is_void ? "VOID" : d.status} />
                   </td>
                 </tr>

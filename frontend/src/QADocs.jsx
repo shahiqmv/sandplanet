@@ -699,6 +699,108 @@ function ResultPanel({ doc, onAct }) {
   );
 }
 
+// The form as it came back from the client, signed (owner 2026-12-21). It is
+// filed once the document has been issued: with the result, or whenever the
+// paper reaches the office. Photos of the pages are joined into one PDF.
+const SIGNED_COPY_FROM = ["ISSUED", "APPROVED", "APPROVED_WITH_COMMENTS",
+                          "REVISE_RESUBMIT", "REJECTED", "CLOSED_BY_PM",
+                          "CLOSED"];
+
+function SignedCopy({ doc, canFile, onDoc, onError }) {
+  const [busy, setBusy] = useState(false);
+  const copies = (doc.attachments || []).filter((a) => a.kind === "SIGNED_COPY");
+  const open = SIGNED_COPY_FROM.includes(doc.status) && !doc.is_void;
+  if (!open && !copies.length) return null;
+  const inspected = doc.doc_type === "IR";
+
+  async function file(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    onError(null);
+    setBusy(true);
+    try {
+      const fd = new FormData();
+      files.forEach((f) => fd.append("files", f));
+      onDoc(await apiUpload(`/documents/${doc.ref}/signed-copy`, fd));
+    } catch (e) {
+      onError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function remove(a) {
+    if (!window.confirm(`Take ${a.file_name} off ${doc.ref}?`)) return;
+    onError(null);
+    try {
+      onDoc(await api(`/documents/${doc.ref}/signed-copy/${a.id}`,
+                      { method: "DELETE" }));
+    } catch (e) {
+      onError(e.message);
+    }
+  }
+
+  return (
+    <div style={{ border: "1px solid var(--sp-border)", borderRadius: 8,
+                  padding: 12, margin: "8px 0" }}>
+      <div style={{ display: "flex", justifyContent: "space-between",
+                    alignItems: "center", gap: 12, flexWrap: "wrap" }}>
+        <div>
+          <strong style={{ color: "var(--sp-navy)", fontSize: 14 }}>
+            Signed copy
+          </strong>
+          <div style={{ fontSize: 12, color: "#5a6b78" }}>
+            {copies.length > 0
+              ? `The form as the client returned it — ${copies.length === 1
+                  ? "1 file" : `${copies.length} files`}.`
+              : inspected
+                ? "Not filed yet. Upload the form signed at the inspection."
+                : "Not filed yet. Upload the form as the client returned it."}
+          </div>
+        </div>
+        {open && canFile && (
+          <label style={{ ...ghostButton, cursor: busy ? "wait" : "pointer",
+                          opacity: busy ? 0.6 : 1 }}>
+            {busy ? "Uploading…" : copies.length ? "Upload another"
+              : "Upload signed copy"}
+            <input type="file" hidden multiple disabled={busy}
+                   accept="application/pdf,image/*"
+                   onChange={(e) => { file(e.target.files);
+                                      e.target.value = ""; }} />
+          </label>
+        )}
+      </div>
+      {open && canFile && copies.length === 0 && (
+        <div style={{ fontSize: 12, color: "#5a6b78", marginTop: 6 }}>
+          A scanned PDF, or a photo of each page — photos are joined into one
+          PDF in the order chosen.
+        </div>
+      )}
+      {copies.map((a) => (
+        <div key={a.id} style={{ display: "flex", gap: 10, fontSize: 13,
+                                 alignItems: "baseline", marginTop: 8 }}>
+          <a href={a.url} target="_blank" rel="noreferrer"
+             style={{ color: "var(--sp-navy)", fontWeight: 600 }}>
+            {a.file_name}
+          </a>
+          <span style={{ fontSize: 12, color: "#5a6b78" }}>
+            {[a.caption, (a.created_at || "").slice(0, 10)]
+              .filter(Boolean).join(" · ")}
+          </span>
+          {canFile && !doc.is_void && (
+            <button onClick={() => remove(a)}
+                    style={{ border: "none", background: "none", padding: 0,
+                             color: "#c0392b", cursor: "pointer",
+                             fontSize: 12 }}>
+              Remove
+            </button>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export function QADocView({ doc: initial, me, onClose, onChanged, onEdit,
                             onResubmit }) {
   const [doc, setDoc] = useState(initial);
@@ -828,6 +930,10 @@ export function QADocView({ doc: initial, me, onClose, onChanged, onEdit,
               .filter(Boolean).join(" · ")}
           </div>
         </div>
+      )}
+      {isQA && (
+        <SignedCopy doc={doc} canFile={isSiteTeam} onError={setError}
+                    onDoc={(fresh) => { setDoc(fresh); onChanged?.(); }} />
       )}
       {p.closure && (
         <div style={{ border: "1px solid var(--sp-border)", borderRadius: 8,

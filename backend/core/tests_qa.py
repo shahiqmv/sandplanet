@@ -144,6 +144,138 @@ class IRFlowTests(QABase):
         self.assertNotEqual(ir2["ref"], ref)  # new number (spec §4.2)
 
 
+class SignedCopyTests(QABase):
+    """The form as it came back from the client, signed (owner 2026-12-21)."""
+
+    def scan(self, name="scan.pdf"):
+        import fitz
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        pdf = fitz.open()
+        pdf.new_page()
+        return SimpleUploadedFile(name, pdf.tobytes(),
+                                  content_type="application/pdf")
+
+    def photo(self, name="page.png"):
+        import io
+        from PIL import Image
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        buf = io.BytesIO()
+        Image.new("RGB", (60, 80), "white").save(buf, "PNG")
+        return SimpleUploadedFile(name, buf.getvalue(),
+                                  content_type="image/png")
+
+    def file_it(self, ref, files, user=None):
+        self.client.force_authenticate(user or self.se)
+        return self.client.post(f"/api/v1/documents/{ref}/signed-copy",
+                                {"files": files}, format="multipart")
+
+    def signed(self, data):
+        return [a for a in data["attachments"] if a["kind"] == "SIGNED_COPY"]
+
+    def test_not_before_the_client_has_it(self):
+        ir = self.make_ir()
+        self.assertEqual(self.file_it(ir["ref"], [self.scan()]).status_code,
+                         400)
+        self.act(ir["ref"], "submit")
+        self.act(ir["ref"], "approve", user=self.pm)
+        self.assertEqual(self.file_it(ir["ref"], [self.scan()]).status_code,
+                         400)
+
+    def test_filed_once_issued_and_after_the_result(self):
+        ref = self.ir_to_issued()
+        r = self.file_it(ref, [self.scan()])
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(len(self.signed(r.data)), 1)
+        self.assertEqual(r.data["status"], "ISSUED")     # filing moves nothing
+        self.act(ref, "record-result", {"result": "APPROVED"}, user=self.se)
+        # the paper often reaches the office after the result is typed
+        r = self.file_it(ref, [self.scan()], user=self.sa)
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(len(self.signed(r.data)), 2)
+        self.assertEqual(r.data["status"], "APPROVED")
+        names = {a["file_name"] for a in self.signed(r.data)}
+        self.assertTrue(all(n.startswith(f"{ref}-R0-signed-") for n in names))
+
+    def test_photos_of_the_pages_become_one_pdf(self):
+        import fitz
+        from .models import Attachment
+        ref = self.ir_to_issued()
+        r = self.file_it(ref, [self.photo("p1.png"), self.photo("p2.png")])
+        self.assertEqual(r.status_code, 201, r.data)
+        att = Attachment.objects.get(document__ref=ref, kind="SIGNED_COPY")
+        self.assertEqual(att.content_type, "application/pdf")
+        self.assertEqual(len(fitz.open(stream=att.file.read(),
+                                       filetype="pdf")), 2)
+        self.assertEqual(att.uploaded_by, self.se)
+
+    def test_only_a_pdf_or_photos(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        ref = self.ir_to_issued()
+        doc = SimpleUploadedFile("signed.docx", b"x",
+                                 content_type="application/msword")
+        self.assertEqual(self.file_it(ref, [doc]).status_code, 400)
+        self.assertEqual(self.file_it(ref, []).status_code, 400)
+
+    def test_who_files_it(self):
+        ref = self.ir_to_issued()
+        # Head Office purchasing has no site and does not see the document
+        self.assertIn(self.file_it(ref, [self.scan()],
+                                   user=self.purchasing).status_code,
+                      (403, 404))
+        admin = make_user("adm1", User.Role.ADMIN)
+        self.assertEqual(self.file_it(ref, [self.scan()],
+                                      user=admin).status_code, 201)
+        self.assertEqual(self.file_it(ref, [self.scan()],
+                                      user=self.pm).status_code, 201)
+
+    def test_a_submittal_takes_one_too_and_it_stays_out_of_the_pdf(self):
+        from .pdf import document_pdf_bytes
+        from .models import Document
+        ref = self.mar_to_issued()
+        doc = Document.objects.get(ref=ref)
+        before = document_pdf_bytes(doc, doc.current_revision)
+        r = self.file_it(ref, [self.scan(), self.scan()])
+        self.assertEqual(r.status_code, 201, r.data)
+        import fitz
+        pages = lambda b: len(fitz.open(stream=b, filetype="pdf"))  # noqa: E731
+        self.assertEqual(pages(document_pdf_bytes(doc, doc.current_revision)),
+                         pages(before))
+
+    def test_not_on_other_documents(self):
+        self.client.force_authenticate(self.se)
+        r = self.client.post("/api/v1/documents", {
+            "doc_type": "TWS", "site_id": self.site.id, "payload": {},
+        }, format="json")
+        if r.status_code == 201:
+            self.assertEqual(
+                self.file_it(r.data["ref"], [self.scan()]).status_code, 400)
+
+    def test_the_wrong_scan_is_taken_off_and_both_are_on_the_trail(self):
+        from .models import AuditLog
+        ref = self.ir_to_issued()
+        r = self.file_it(ref, [self.scan()])
+        pk = self.signed(r.data)[0]["id"]
+        self.client.force_authenticate(self.purchasing)
+        self.assertIn(self.client.delete(
+            f"/api/v1/documents/{ref}/signed-copy/{pk}").status_code,
+            (403, 404))
+        self.client.force_authenticate(self.se)
+        r = self.client.delete(f"/api/v1/documents/{ref}/signed-copy/{pk}")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self.signed(r.data), [])
+        # the PDF Planet made is not a signed copy and is not removed here
+        made = [a for a in r.data["attachments"]
+                if a["kind"] == "GENERATED_PDF"]
+        self.assertTrue(made)
+        self.assertEqual(self.client.delete(
+            f"/api/v1/documents/{ref}/signed-copy/{made[0]['id']}").status_code,
+            404)
+        events = list(AuditLog.objects.filter(
+            event__startswith="SIGNED_COPY").values_list("event", flat=True))
+        self.assertCountEqual(events, ["SIGNED_COPY_FILED",
+                                       "SIGNED_COPY_REMOVED"])
+
+
 class MARFlowTests(QABase):
     def test_rr_revision_same_number_fresh_result(self):
         ref = self.mar_to_issued()

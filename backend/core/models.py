@@ -938,6 +938,11 @@ class Attachment(models.Model):
         ("PHOTO", "Photo"), ("ENCLOSURE", "Enclosure"), ("QUOTATION", "Quotation"),
         ("EVIDENCE", "Evidence"), ("GENERATED_PDF", "Generated PDF"),
         ("PAYMENT_SLIP", "Payment slip / voucher"),
+        # An inspection request or a submittal as it came back from the
+        # client: the printed form, signed by their inspector or consultant
+        # (owner 2026-12-21). Kept beside the document; never merged into
+        # the PDF Planet makes, which is ours.
+        ("SIGNED_COPY", "Signed copy — as returned by the client"),
         # Onboarding case documents (checklist + processing evidence)
         ("PASSPORT_COPY", "Passport copy"), ("PASSPORT_PHOTO", "Passport photo"),
         ("PASSPORT_OBS", "Passport observation page"), ("CV", "CV"),
