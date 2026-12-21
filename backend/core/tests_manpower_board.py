@@ -155,12 +155,19 @@ class TheDay(BoardBase):
         self.assertEqual((row["books"], row["away"]), (1, 1))
         # head office holds him and does not count him as one of its own
         self.assertFalse(any(s["id"] == self.ho.id for s in d["sites"]))
+
         self.assertEqual(d["strength"], 2)
         # his PM still sees him as away
         self.assertEqual(self.site_row(self.get(self.pm).data, self.a)["away"],
                          1)
         due = next(w for w in d["watch"] if w["key"] == "leave_due")
         self.assertEqual(due["rows"][0]["emp_no"], gone.emp_no)
+        # the days marked for him at head office do not say that head
+        # office has entered its own attendance
+        self.man(self.ho)
+        d = self.get(self.director).data
+        self.assertFalse(self.site_row(d, self.ho)["attendance_entered"])
+        self.assertIn("MLE", d["awaiting"])
 
     def test_a_man_moved_today_is_counted_once_where_he_went(self):
         e = self.man(self.a)

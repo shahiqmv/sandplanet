@@ -145,14 +145,11 @@ def board(user, day=None):
     estate = _Estate(start, day, site_ids)
     leaves = _leaves(start, day)
     marks = defaultdict(dict)                 # day -> {employee: remark}
-    seen = defaultdict(set)                   # day -> sites with a register
     att = Attendance.objects.filter(day__gte=start, day__lte=day)
     if site_ids is not None:
         att = att.filter(employee_id__in=list(estate.emp))
-    for emp_id, d, remark, site_id in att.values_list(
-            "employee_id", "day", "remark", "site_id"):
+    for emp_id, d, remark in att.values_list("employee_id", "day", "remark"):
         marks[d][emp_id] = remark
-        seen[d].add(site_id)
 
     # ---- the day itself
     away = _away_on(leaves, day)
@@ -194,8 +191,11 @@ def board(user, day=None):
         r = rows[s.id]
         if not (r["direct"]["books"] or r["sub"]["books"] or r["away"]):
             continue
-        entered = (s.id in seen[day]
-                   or r["direct"]["books"] != r["direct"]["not_marked"])
+        # entered once any of the site's own men is marked. A register row
+        # alone is not that: a man on paid leave is pre-marked at head
+        # office, which said head office had entered when it had not.
+        entered = (r["direct"]["books"] != r["direct"]["not_marked"]
+                   or r["sub"]["books"] != r["sub"]["not_marked"])
         site_rows.append({
             "id": s.id, "code": s.code, "name": s.name, "status": s.status,
             "is_head_office": s.is_head_office,
