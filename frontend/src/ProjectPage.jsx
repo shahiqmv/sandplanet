@@ -459,6 +459,11 @@ const CONTRACT_TYPE_LABEL = Object.fromEntries(CONTRACT_TYPES);
 function ContractTermsCard({ project }) {
   const pct = (v) => (v == null || v === "" ? null : `${v}%`);
   const rows = [
+    // only when it is not the site's own client: a job done here under
+    // another company's letter of award
+    ["Billed to", project.billed_to?.other
+      ? `${project.billed_to.client} (${project.billed_to.site_code}'s client)`
+      : null],
     ["Contract type", CONTRACT_TYPE_LABEL[project.contract_type] || "—"],
     ["Payment terms", project.payment_terms],
     ["Client credit period", project.client_credit_days != null
@@ -526,16 +531,20 @@ function EditProjectModal({ project, onClose, onSaved }) {
     price_escalation: project.price_escalation || "",
     performance_bond_pct: project.performance_bond_pct ?? "",
     insurance_details: project.insurance_details || "",
+    bill_to_site: project.bill_to_site ?? "",
   });
   const [error, setError] = useState(null);
   const [saving, setSaving] = useState(false);
   const [qsList, setQsList] = useState([]);
+  const [billTo, setBillTo] = useState(null);
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const num = (v) => (v === "" || v == null ? null : Number(v));
 
   useEffect(() => {
     api("/assignable/qs").then(setQsList).catch(() => setQsList([]));
-  }, []);
+    api(`/projects/${project.id}/bill-to`).then(setBillTo)
+      .catch(() => setBillTo(null));
+  }, [project.id]);
 
   async function save() {
     setError(null);
@@ -565,6 +574,13 @@ function EditProjectModal({ project, onClose, onSaved }) {
         performance_bond_pct: num(form.performance_bond_pct),
         insurance_details: form.insurance_details,
       };
+      // sent only when changed: it is the QS's or a Director's to say, and
+      // a PM saving the rest of the page must not be refused over it
+      const billToNow = form.bill_to_site === "" ? null
+        : Number(form.bill_to_site);
+      if (billToNow !== (project.bill_to_site ?? null)) {
+        body.bill_to_site = billToNow;
+      }
       await api(`/projects/${project.id}`, { method: "PATCH", body });
       onSaved();
     } catch (e) {
@@ -634,6 +650,31 @@ function EditProjectModal({ project, onClose, onSaved }) {
                    placeholder="e.g. LOA/2026/017" style={inputStyle} /></label>
 
           <div style={heading}>Contract</div>
+          {billTo && (
+            <label style={full}>Billed to
+              <select value={form.bill_to_site} onChange={set("bill_to_site")}
+                      disabled={!billTo.can_change || billTo.locked}
+                      style={inputStyle}>
+                <option value="">
+                  {billTo.own.client} — {billTo.own.site_code}, this site's
+                  client</option>
+                {billTo.options.map((o) => (
+                  <option key={o.site_id} value={o.site_id}>
+                    {o.client} — {o.site_code}'s client</option>
+                ))}
+              </select>
+              <span style={{ fontSize: 12, color: "var(--muted)" }}>
+                {billTo.locked
+                  ? "Already invoiced, so this can no longer be changed."
+                  : !billTo.can_change
+                    ? "The QS, a Director or Admin changes this."
+                    : "Change it only when the letter of award is from "
+                      + "another of the owner's companies. Claims, invoices "
+                      + "and the money owed go to that client; the work and "
+                      + "its cost stay on this site."}
+              </span>
+            </label>
+          )}
           <label style={field}>Contract value (USD)
             <input type="number" min="0" value={form.contract_value}
                    onChange={set("contract_value")}

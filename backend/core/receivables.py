@@ -18,6 +18,7 @@ from decimal import Decimal
 from django.db.models import Sum
 from django.utils import timezone
 
+from . import billing
 from .commercial import _q2, claim_valuation
 from .models import ClientReceipt, ManualInvoice, ProgressClaim, Site
 
@@ -69,8 +70,10 @@ def _site_contract_currency(site):
 
     from .models import Project
 
+    # the projects billed to this client, wherever the work is done
     seen = Counter(contract_currency(p) for p in
-                   Project.objects.filter(site=site).select_related("boq"))
+                   billing.billed_to(Project.objects.all(), site.id, via="")
+                   .select_related("boq"))
     if not seen:
         return "USD"
     return seen.most_common(1)[0][0]
@@ -99,9 +102,10 @@ def _invoice_claims(site_id=None):
           .exclude(invoice_no="")
           # billed through manual invoices: those are the receivables
           .exclude(billing_invoices__is_void=False)
-          .select_related("project", "project__site"))
+          .select_related("project", "project__site",
+                          "project__bill_to_site"))
     if site_id is not None:
-        qs = qs.filter(project__site_id=site_id)
+        qs = billing.billed_to(qs, site_id)
     return list(qs)
 
 
@@ -115,9 +119,10 @@ def _manual_invoices(site_id=None):
     # or one reopened for a revision is not (owner 2026-10-31).
     qs = (ManualInvoice.objects.filter(is_void=False, status="APPROVED",
                                        superseded_at__isnull=True)
-          .select_related("project", "project__site"))
+          .select_related("project", "project__site",
+                          "project__bill_to_site"))
     if site_id is not None:
-        qs = qs.filter(project__site_id=site_id)
+        qs = billing.billed_to(qs, site_id)
     return list(qs)
 
 
@@ -163,7 +168,11 @@ def invoice_rows(site_id=None, as_of=None, only_outstanding=False):
             "manual_invoice_id": ident if source == "MANUAL" else None,
             "invoice_no": invoice_no, "ref": ref, "claim_type": claim_type,
             "project_id": project.id, "project_code": project.code,
-            "project_title": project.title, "site_id": project.site_id,
+            "project_title": project.title,
+            # the CLIENT's site — the account the money is owed on — which
+            # is the project's own unless it is billed to another's
+            "site_id": billing.client_site_id(project),
+            "project_site_code": project.site.code,
             "invoice_date": inv_date, "due_date": dd,
             "days_overdue": max(overdue, 0),
             "amount": amt, "received": got, "outstanding": out,
@@ -309,9 +318,9 @@ def client_statement(site, date_from=None, date_to=None):
               if invoice_date(c) <= date_to]
     manual = [m for m in _manual_invoices(site.id)
               if m.invoice_date <= date_to]
-    receipts = list(ClientReceipt.objects
-                    .filter(project__site=site, received_on__lte=date_to)
-                    .select_related("project", "claim", "manual_invoice"))
+    receipts = list(billing.billed_to(
+        ClientReceipt.objects.filter(received_on__lte=date_to), site.id)
+        .select_related("project", "claim", "manual_invoice"))
 
     txns = []
     for c in claims:
@@ -464,7 +473,7 @@ def invoice_detail(source, ident):
     got = sum((r["amount"] for r in rec), ZERO)
     out = amount - got
     overdue = (as_of - dd).days
-    site = project.site
+    site = billing.client_site(project)
     body.update({
         "source": source, "id": ident,
         "project_id": project.id, "project_code": project.code,

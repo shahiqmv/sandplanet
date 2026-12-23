@@ -643,6 +643,8 @@ urlpatterns = [
          name="project-programme"),
     path("projects/<int:pk>/programme/capture", projects.programme_capture,
          name="programme-capture"),
+    path("projects/<int:pk>/bill-to", projects.project_bill_to,
+         name="project-bill-to"),
     path("projects/<int:pk>/documents", projects.project_documents,
          name="project-documents"),
     path("projects/<int:pk>/programme.pdf", projects.programme_pdf,

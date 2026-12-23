@@ -32,7 +32,7 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 
-from . import fx, ledger
+from . import billing, fx, ledger
 from .audit import audit
 from .ledger import BASE, ZERO, q2
 from .models import (CompanyParameter, CostHead, CostPosting, JournalEntry,
@@ -409,8 +409,9 @@ def _claims(ctx, hold):
             cur = receivables.contract_currency(c.project)
             inv = commercial.invoice_pdf_context(c)
             w, p = waterfall(c), waterfall(c.previous)
+            # the site is where the work is; the party is who is billed
             site, project = c.project.site, c.project
-            client = site.client_name or site.name
+            client = billing.client_name(project)
             e = Entry(key, on, f"{what} · {project.code} "
                       f"{c.ipc_ref} · {client}", c.invoice_no, c.id)
             dims = {"site": site, "project": project, "party": client}
@@ -453,7 +454,7 @@ def _manual_invoices(ctx, hold):
         what, key = f"Invoice {mi.invoice_no}", f"MINV:{mi.id}"
         try:
             site, project = mi.project.site, mi.project
-            client = site.client_name or site.name
+            client = billing.client_name(project)
             cur = (mi.currency or BASE).upper()
             fcur = cur if cur != BASE else ""
             dims = {"site": site, "project": project, "party": client}
@@ -578,7 +579,7 @@ def _receipts(ctx, hold):
             cur = line_currency(r)
             fcur = cur if cur != BASE else ""
             site = r.project.site
-            client = site.client_name or site.name
+            client = billing.client_name(r.project)
             amt = q2(r.amount)
             e = Entry(key, r.received_on, f"{what} · {client}",
                       r.reference or "", r.id)

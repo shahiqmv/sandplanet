@@ -20,7 +20,7 @@ from datetime import date
 from django.db import transaction
 from django.utils import timezone
 
-from . import handover
+from . import billing, handover
 from .audit import audit
 
 RECORD_ROLES = handover.RECORDER_ROLES    # offer, inspect, file the copy
@@ -250,7 +250,7 @@ def pdf_context(dossier):
     site = project.site
     return {
         "d": dossier, "project": project, "site": site,
-        "client": site.client_name,
+        "client": billing.client_name(project),
         "snags": open_snags(dossier),
         "documents": documents_to_follow(dossier),
         "units": _units_handed_over(project),

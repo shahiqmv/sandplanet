@@ -2031,8 +2031,10 @@ def amount_in_words(amount, currency="USD"):
 
 def _employer(project):
     """The client (Employer) block for a project's IPA / invoice — held on the
-    site (the resort relationship)."""
-    s = project.site
+    site (the resort relationship); the site the project is billed to, when
+    that is not its own."""
+    from .billing import client_site
+    s = client_site(project)
     return {
         "name": s.client_name or s.name,
         "address": s.client_address, "contact": s.client_contact,

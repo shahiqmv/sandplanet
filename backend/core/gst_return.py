@@ -20,7 +20,7 @@ journal, the payment to MIRA) is listed apart, so the accountant sees it.
 """
 from decimal import ROUND_HALF_UP, Decimal
 
-from . import ledger
+from . import billing, ledger
 from .ledger import BASE, ZERO, q2
 from .models import (CompanyParameter, JournalLine, LedgerTxn)
 
@@ -103,18 +103,20 @@ def _planet_sales(date_from, date_to, co, used):
             found[kind][int(pk)] = j
     docs = []          # (kind, document, value before GST, GST, tin, name, no.)
     for c in (ProgressClaim.objects.filter(status__in=("CERTIFIED", "PAID"))
-              .exclude(invoice_no="").select_related("project__site")):
+              .exclude(invoice_no="")
+              .select_related("project__site", "project__bill_to_site")):
         if c.id not in found["CLAIM"] and not (
                 date_from <= receivables.invoice_date(c) <= date_to):
             continue
-        site = c.project.site
+        # the company the invoice names, and its TIN
+        site = billing.client_site(c.project)
         docs.append(("CLAIM", c, None, None, site.client_tin,
                      site.client_name or site.name, c.invoice_no))
     for mi in (ManualInvoice.objects.filter(
             is_void=False, status="APPROVED", superseded_at__isnull=True,
             invoice_date__gte=date_from, invoice_date__lte=date_to)
-            .select_related("project__site")):
-        site = mi.project.site
+            .select_related("project__site", "project__bill_to_site")):
+        site = billing.client_site(mi.project)
         gst = mi.gst_amount or ZERO
         docs.append(("MINV", mi, mi.net_amount if mi.net_amount is not None
                      else mi.amount - gst, gst, site.client_tin,

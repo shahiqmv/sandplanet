@@ -3894,6 +3894,14 @@ class Project(models.Model):
 
     site = models.ForeignKey(Site, on_delete=models.PROTECT,
                              related_name="projects")
+    # The site whose client this project is billed to, when it is not its
+    # own: one job done on one island for two of the owner's companies,
+    # each under its own letter of award. Empty = this site's client. The
+    # project stays where the work and its cost are; only the money owed
+    # moves (owner 2026-12-23). Read through core/billing.py.
+    bill_to_site = models.ForeignKey(Site, on_delete=models.PROTECT,
+                                     null=True, blank=True,
+                                     related_name="billed_projects")
     code = models.CharField(max_length=12)  # short label, e.g. OWV-POOLS
     title = models.TextField()
     scope = models.TextField(blank=True)  # general summary

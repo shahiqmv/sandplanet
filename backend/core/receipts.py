@@ -12,6 +12,7 @@ from decimal import Decimal
 from django.db import transaction
 from django.db.models import Sum
 
+from . import billing
 from .audit import audit
 from .commercial import _q2, amount_in_words, claim_valuation, set_claim_status
 from .models import (ClientReceipt, CompanyBankAccount, ManualInvoice,
@@ -118,9 +119,12 @@ def create_official_receipt(data, actor):
         if amt is None or amt <= ZERO:
             continue                       # skip blank / zero lines
         if row.get("claim_id"):
-            claim = ProgressClaim.objects.filter(
-                pk=row["claim_id"], project__site=site,
-                status__in=["CERTIFIED", "PAID"]).exclude(invoice_no="").first()
+            # an invoice of THIS client: the project's own site's, or the
+            # one it is billed to
+            claim = billing.billed_to(ProgressClaim.objects.filter(
+                pk=row["claim_id"],
+                status__in=["CERTIFIED", "PAID"]), site.id) \
+                .exclude(invoice_no="").first()
             if claim is None:
                 return None, ("An invoice on this receipt isn't a certified "
                               "invoice for this client.")
@@ -130,9 +134,9 @@ def create_official_receipt(data, actor):
                               f"on invoice {claim.invoice_no}.")
             parsed.append((claim, None, _q2(amt)))
         elif row.get("manual_invoice_id"):
-            mi = ManualInvoice.objects.filter(
-                pk=row["manual_invoice_id"], project__site=site,
-                is_void=False, status="APPROVED").first()
+            mi = billing.billed_to(ManualInvoice.objects.filter(
+                pk=row["manual_invoice_id"],
+                is_void=False, status="APPROVED"), site.id).first()
             if mi is None:
                 return None, ("An invoice on this receipt isn't a live invoice "
                               "for this client.")

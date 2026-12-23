@@ -8,7 +8,7 @@ from rest_framework.decorators import api_view, parser_classes
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
-from . import programme
+from . import billing, programme
 from .audit import audit
 from .models import ProgrammeActivity, Project, Site, User
 from .permissions import scoped_site_ids
@@ -18,6 +18,8 @@ from .permissions import scoped_site_ids
 # a QS, who then edits the project's financials & contract terms.
 PROJECT_CREATE_ROLES = ("ADMIN", "DIRECTOR", "PM")
 PROJECT_EDIT_ROLES = ("ADMIN", "DIRECTOR", "PM", "QS")
+# Who a project is billed to is the commercial team's to say, not the site's.
+BILL_TO_ROLES = ("ADMIN", "DIRECTOR", "QS")
 
 # Contract terms + value are commercial data — shown only to those who may see
 # the contract value (HO roles incl. QS, and the assigned PM).
@@ -71,10 +73,12 @@ class ProjectSerializer(serializers.ModelSerializer):
     activity_count = serializers.SerializerMethodField()
     overall_progress = serializers.SerializerMethodField()
     latest_manpower = serializers.SerializerMethodField()
+    billed_to = serializers.SerializerMethodField()
 
     class Meta:
         model = Project
         fields = ["id", "site", "site_code", "code", "title", "scope",
+                  "bill_to_site", "billed_to",
                   "boq_ref", "contract_value", "loa_date", "loa_ref",
                   "pm", "pm_name",
                   "qs", "qs_name",
@@ -106,6 +110,37 @@ class ProjectSerializer(serializers.ModelSerializer):
 
     def get_activity_count(self, obj):
         return obj.activities.count()
+
+    def get_billed_to(self, obj):
+        """The client the project's claims and invoices name. `other` when
+        that is another site's — the page says so wherever it matters."""
+        s = billing.client_site(obj)
+        return {"site_id": s.id, "site_code": s.code,
+                "client": billing.client_name(obj),
+                "other": s.id != obj.site_id}
+
+    def validate_bill_to_site(self, site):
+        project = self.instance
+        own = project.site_id if project else None
+        if site is not None and site.id == own:
+            site = None                   # its own site: nothing to record
+        if site is not None and not (site.client_name or "").strip():
+            raise serializers.ValidationError(
+                f"{site.code} has no client on record — enter the client's "
+                "name and address on that site first.")
+        was = project.bill_to_site_id if project else None
+        if (site.id if site else None) == was:
+            return site
+        request = self.context.get("request")
+        if request and not request.user.has_any(BILL_TO_ROLES):
+            raise serializers.ValidationError(
+                "The QS, a Director or Admin says who a project is billed "
+                "to.")
+        if project and billing.has_invoices(project):
+            raise serializers.ValidationError(
+                "This project has already been invoiced, so who it is "
+                "billed to can no longer be changed.")
+        return site
 
     def get_overall_progress(self, obj):
         """Duration-weighted mean over LEAF tasks only — summary rows and
@@ -209,12 +244,42 @@ def project_detail(request, pk):
         serializer = ProjectSerializer(project, data=request.data,
                                        partial=True,
                                        context={"request": request})
+        was = billing.client_site(project)
         serializer.is_valid(raise_exception=True)
         serializer.save()
         audit("project", project.id, "PROJECT_UPDATED", actor=request.user,
               detail={"fields": sorted(request.data.keys())})
+        now = billing.client_site(project)
+        if now.id != was.id:
+            audit("project", project.id, "PROJECT_BILL_TO", actor=request.user,
+                  detail={"code": project.code, "from": was.code,
+                          "to": now.code})
     return Response(ProjectSerializer(project,
                                       context={"request": request}).data)
+
+
+@api_view(["GET"])
+def project_bill_to(request, pk):
+    """Who the project is billed to, and who it could be: the clients of
+    the other sites. Not the user's own list of sites — the company whose
+    letter of award it is may be one he has nothing else to do with."""
+    try:
+        project = Project.objects.select_related(
+            "site", "bill_to_site").get(pk=pk)
+    except Project.DoesNotExist:
+        return Response({"detail": "Not found."}, status=404)
+    site_ids = scoped_site_ids(request.user)
+    if site_ids is not None and project.site_id not in site_ids:
+        return Response({"detail": "Not found."}, status=404)
+    return Response({
+        "own": {"site_id": project.site_id, "site_code": project.site.code,
+                "client": (project.site.client_name or "").strip()
+                          or project.site.name},
+        "bill_to_site": project.bill_to_site_id,
+        "options": billing.options(project),
+        "can_change": request.user.has_any(BILL_TO_ROLES),
+        "locked": billing.has_invoices(project),
+    })
 
 
 @api_view(["GET"])
