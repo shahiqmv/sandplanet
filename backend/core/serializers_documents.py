@@ -12,7 +12,7 @@ class ItemSerializer(serializers.ModelSerializer):
     class Meta:
         model = Item
         fields = ["id", "code", "description", "unit", "category", "brand",
-                  "spec_ref", "notes", "is_active", "is_major",
+                  "model_no", "spec_ref", "notes", "is_active", "is_major",
                   "is_provisional", "tracked_tool", "is_tool", "photo",
                   "photo_url", "merged_into"]
         read_only_fields = ["code", "merged_into", "photo_url",

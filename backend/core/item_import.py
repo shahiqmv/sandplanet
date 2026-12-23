@@ -12,7 +12,10 @@ HEADER_ALIASES = {
     "description": "description", "item": "description", "name": "description",
     "unit": "unit", "uom": "unit",
     "category": "category", "trade": "category",
-    "brand": "brand",
+    "brand": "brand", "make": "brand",
+    "model": "model_no", "model no": "model_no", "model_no": "model_no",
+    "model number": "model_no", "part no": "model_no",
+    "part number": "model_no",
     "spec ref": "spec_ref", "spec_ref": "spec_ref", "spec": "spec_ref",
     "key material": "is_major", "is_major": "is_major", "major": "is_major",
     "dpr": "is_major",
@@ -27,7 +30,7 @@ def normalise_header(h):
 
 def import_item_rows(rows):
     """`rows`: list of dicts keyed by field name (description/unit/category/
-    brand/spec_ref/is_major). Creates items; returns a summary dict."""
+    brand/model_no/spec_ref/is_major). Creates items; returns a summary dict."""
     from .models import Item, ItemCategory
     from .procurement import next_item_code
 
@@ -60,7 +63,8 @@ def import_item_rows(rows):
         with transaction.atomic():
             Item.objects.create(
                 code=next_item_code(), description=desc, unit=unit,
-                category=cat, brand=g("brand"), spec_ref=g("spec_ref"),
+                category=cat, brand=g("brand"),
+                model_no=g("model_no")[:120], spec_ref=g("spec_ref"),
                 is_major=g("is_major").lower() in TRUE)
         existing.add(desc.lower())
         created += 1

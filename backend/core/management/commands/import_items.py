@@ -8,6 +8,7 @@ CSV columns (header row required; order doesn't matter, extras ignored):
     unit          required — bag, kg, nos, m, ...
     category      optional — must match an existing Item Category name
     brand         optional
+    model_no      optional — the maker's model or part number
     spec_ref      optional
     is_major      optional — yes/true/1 to flag as a key (DPR) material
 
@@ -75,6 +76,7 @@ class Command(BaseCommand):
                         Item.objects.create(
                             code=next_item_code(), description=desc, unit=unit,
                             category=cat, brand=g("brand"),
+                            model_no=g("model_no")[:120],
                             spec_ref=g("spec_ref"),
                             is_major=g("is_major").lower() in TRUE)
                 existing.add(desc.lower())

@@ -14,6 +14,7 @@ from decimal import Decimal
 from django.db import transaction
 from django.utils import timezone
 
+from . import procurement_rfq
 from .audit import audit
 from .models import (AuditLog, MrRfq, MrRfqLine, Quotation,
                      QuotationLine, Supplier)
@@ -122,15 +123,16 @@ def pdf_context(rfq):
     for i, rl in enumerate(rfq.lines.select_related("mr_line__item"),
                            start=1):
         ln = rl.mr_line
-        rows.append({"no": i,
-                     "description": (ln.item.description if ln.item_id
-                                     else ln.free_text_desc),
-                     "make": ln.item.brand if ln.item_id else "",
-                     "spec": "", "qty": rl.qty, "uom": ln.unit,
-                     "image": _image(ln)})
+        rows.append(procurement_rfq.line_row(
+            i, description=(ln.item.description if ln.item_id
+                            else ln.free_text_desc),
+            make=ln.item.brand if ln.item_id else "",
+            model=ln.item.model_no if ln.item_id else "",
+            # what the site wrote against the item on its requisition
+            spec=ln.spec, qty=rl.qty, uom=ln.unit, remarks=ln.remarks,
+            image=_image(ln)))
     return {"ref": rfq.ref, "supplier": rfq.supplier.name, "rows": rows,
-            "remark": rfq.remark,
-            "has_images": any(r["image"] for r in rows)}
+            "remark": rfq.remark, **procurement_rfq.columns(rows)}
 
 
 def attach_quote(rfq, upload, data, actor):

@@ -6,15 +6,19 @@
 <style>
   /* Request for quotation (owner 2026-10-12): a plain running list for a
      supplier — photo, description, make, unit, quantity. No project, no
-     trade or section, no dates, no terms, no footer. */
+     trade or section, no dates, no terms, no footer. The model and a
+     remark for each line were added 2026-12-23; a column with nothing in
+     it on the whole list is left off. */
   @page { margin: 12mm 12mm 12mm 12mm; }
   table.rfq td { vertical-align: top; }
   table.rfq th { font-size: 8pt; }
   .num { text-align: right; }
   .ctr { text-align: center; }
-  .img { width: 30mm; text-align: center; }
-  .img img { max-width: 28mm; max-height: 24mm; }
+  .img { text-align: center; }
+  .img img { max-width: {% if has_remarks %}23mm{% else %}28mm{% endif %}; max-height: 24mm; }
   .desc b { font-size: 8.5pt; }
+  .model { font-weight: bold; }
+  .rem { font-size: 8pt; }
   tr { page-break-inside: avoid; }
 </style>
 </head>
@@ -30,12 +34,14 @@
 
 <table class="rfq" style="margin-top:8px">
   <thead><tr>
-    <th style="width:6%">No.</th>
-    {% if has_images %}<th style="width:32mm">Photo</th>{% endif %}
+    <th style="width:5%">No.</th>
+    {% if has_images %}<th style="width:{% if has_remarks %}26mm{% else %}32mm{% endif %}">Photo</th>{% endif %}
     <th>Description</th>
-    <th style="width:16%">Make / brand</th>
-    <th style="width:9%">Unit</th>
-    <th class="num" style="width:9%">Qty</th>
+    <th style="width:{% if has_remarks %}11%{% else %}16%{% endif %}">Make / brand</th>
+    {% if has_model %}<th style="width:{% if has_remarks %}12%{% else %}16%{% endif %}">Model</th>{% endif %}
+    <th style="width:6%">Unit</th>
+    <th class="num" style="width:7%">Qty</th>
+    {% if has_remarks %}<th style="width:{% if has_images %}17%{% else %}22%{% endif %}">Remarks</th>{% endif %}
   </tr></thead>
   {% for r in rows %}
   <tr>
@@ -44,14 +50,16 @@
     <td class="desc"><b>{{ r.description }}</b>
       {% if r.spec %}<div>{{ r.spec|linebreaksbr }}</div>{% endif %}</td>
     <td>{{ r.make|default:"" }}</td>
+    {% if has_model %}<td class="model">{{ r.model }}</td>{% endif %}
     <td>{{ r.uom }}</td>
     <td class="num">{% if r.qty %}{{ r.qty|floatformat:"-2" }}{% endif %}</td>
+    {% if has_remarks %}<td class="rem">{{ r.remarks|linebreaksbr }}</td>{% endif %}
   </tr>
   {% endfor %}
 </table>
 {% if remark %}
 <table class="kv" style="margin-top:10px">
-  <tr><td class="k">Remarks</td><td>{{ remark|linebreaksbr }}</td></tr>
+  <tr><td class="k">{% if has_remarks %}Note{% else %}Remarks{% endif %}</td><td>{{ remark|linebreaksbr }}</td></tr>
 </table>
 {% endif %}
 </body>

@@ -1035,7 +1035,9 @@ class ItemViewSet(viewsets.ModelViewSet):
 
             qs = qs.filter(Q(description__icontains=search) |
                            Q(code__icontains=search) |
-                           Q(category__icontains=search))
+                           Q(category__icontains=search) |
+                           Q(brand__icontains=search) |
+                           Q(model_no__icontains=search))
         if self.request.GET.get("active") != "all":
             qs = qs.filter(is_active=True)
         return qs
@@ -1073,10 +1075,10 @@ class ItemViewSet(viewsets.ModelViewSet):
         wb = Workbook()
         ws = wb.active
         ws.title = "Items"
-        headers = ["Description", "Unit", "Category", "Brand", "Spec Ref",
-                   "Key material (yes/no)"]
+        headers = ["Description", "Unit", "Category", "Brand", "Model No",
+                   "Spec Ref", "Key material (yes/no)"]
         ws.append(headers)
-        widths = [42, 10, 20, 18, 18, 20]
+        widths = [42, 10, 20, 18, 18, 18, 20]
         for i, w in enumerate(widths, 1):
             ws.cell(row=1, column=i).font = Font(bold=True)
             ws.column_dimensions[chr(64 + i)].width = w
@@ -1092,6 +1094,7 @@ class ItemViewSet(viewsets.ModelViewSet):
             "Unit         — required (bag, kg, nos, m, m2, m3, ltr, roll…).",
             "Category     — optional; must match an existing Item Category.",
             "Brand        — optional.",
+            "Model No     — optional; the maker's model or part number.",
             "Spec Ref     — optional.",
             "Key material — 'yes' to flag it as a DPR key material.",
             "",

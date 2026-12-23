@@ -64,6 +64,27 @@ class MrRfqTests(QuoteBase):
         self.assertNotIn("Rebar", text)              # not asked
         self.assertNotIn(mr["ref"], text)            # nothing internal
 
+    def test_the_pdf_names_the_model_and_the_sites_remark(self):
+        """The catalogue's model and what the site wrote against the item
+        on its requisition both reach the supplier (owner 2026-12-23)."""
+        import fitz
+        from .models import DocumentLine, Item
+        mr = self.sent_mr()
+        first = DocumentLine.objects.get(pk=mr["lines"][0]["id"])
+        Item.objects.filter(pk=first.item_id).update(
+            brand="Lafarge", model_no="OPC-53N")
+        DocumentLine.objects.filter(pk=first.pk).update(
+            remarks="Paper bags only, no jumbo bags")
+        r = self._send(mr, [first.pk], supplier_id=self.hw.id)
+        pdf = self.client.get(f"/api/v1/mr-rfqs/{r.data['id']}/pdf")
+        self.assertEqual(pdf.status_code, 200)
+        doc = fitz.open("pdf", pdf.content)
+        text = " ".join(" ".join(p.get_text().split()) for p in doc)
+        doc.close()
+        for want in ("Model", "OPC-53N", "Lafarge", "Remarks",
+                     "Paper bags only, no jumbo bags"):
+            self.assertIn(want, text)
+
     def test_only_purchasing_and_only_while_the_mr_is_with_purchasing(self):
         mr = self.sent_mr()
         self.as_user(self.sa)

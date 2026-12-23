@@ -13,6 +13,7 @@ One row per catalogue item.
 | unit | ✅ | bag, kg, nos, m, m3, length … |
 | category | | must match an **Item Category** already set up (Civil, MEP, Finishes …); leave blank if unsure |
 | brand | | optional |
+| model_no | | optional — the maker's model or part number |
 | spec_ref | | optional standard/spec |
 | is_major | | `yes` to flag a key material that appears on the DPR loader; else blank |
 

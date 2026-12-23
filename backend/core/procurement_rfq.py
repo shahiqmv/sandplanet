@@ -5,7 +5,14 @@ They pick lines (a whole section, or item by item) and the app prints a
 plain running list — photo, description, make, unit, quantity — addressed to
 the supplier under an RFQ reference. Nothing else goes on it: no project,
 section or trade, no dates, no terms, no estimate, no other supplier.
+
+It also carries the model and a remark for each line (owner 2026-12-23). A
+supplier asked for "Battery Drill, Makita" quotes whichever drill he likes;
+the model number was written in the line's remark, and the remark was not
+printed.
 """
+import re
+
 from .audit import audit
 from .models import ScheduleLine
 
@@ -23,6 +30,32 @@ def _image_src(line):
         return f"file:///{f.path}"        # filesystem storage
     except NotImplementedError:
         return f.url                      # Spaces: fetched by URL
+
+
+# A description pasted with the catalogue's own code in front of it —
+# "ITM-01590 — Belt sander paper". The code is ours and means nothing to a
+# supplier.
+_OWN_CODE = re.compile(r"^\s*ITM-\d+\s*[—–:-]\s*")
+
+
+def clean_description(text):
+    return _OWN_CODE.sub("", text or "")
+
+
+def line_row(no, *, description, make, model, spec, qty, uom, remarks,
+             image):
+    """One line of an RFQ, however it was raised."""
+    return {"no": no, "description": clean_description(description),
+            "make": (make or "").strip(), "model": (model or "").strip(),
+            "spec": (spec or "").strip(), "qty": qty, "uom": uom,
+            "remarks": (remarks or "").strip(), "image": image}
+
+
+def columns(rows):
+    """Which of the optional columns the list has anything to put in."""
+    return {"has_images": any(r["image"] for r in rows),
+            "has_model": any(r["model"] for r in rows),
+            "has_remarks": any(r["remarks"] for r in rows)}
 
 
 def _next_ref(site):
@@ -58,13 +91,23 @@ def build(sched, line_ids, data, actor):
         rank.get(ln.project_id, len(rank)),
         ln.section.sort_order if ln.section_id else 9999,
         ln.section_id or 0, ln.s_no or 0, ln.id))
-    rows = [{"no": i, "description": ln.description,
-             "make": ln.make_brand, "spec": ln.specification,
-             "qty": ln.quantity, "uom": ln.uom, "image": _image_src(ln)}
-            for i, ln in enumerate(lines, start=1)]
+    # The line's remark is also what the client reads on the plan, and later
+    # in the job it says where the order stands — so whoever raises the RFQ
+    # can leave the remarks off it.
+    with_remarks = data.get("line_remarks", True) not in (False, "false",
+                                                          "0", 0, "")
+    rows = [line_row(
+        i, description=ln.description,
+        # the line's own make and model, else what the catalogue holds
+        make=ln.make_brand or (ln.item.brand if ln.item_id else ""),
+        model=ln.model_no or (ln.item.model_no if ln.item_id else ""),
+        spec=ln.specification, qty=ln.quantity, uom=ln.uom,
+        remarks=ln.remarks if with_remarks else "", image=_image_src(ln))
+        for i, ln in enumerate(lines, start=1)]
     ref = _next_ref(site)
     ctx = {"ref": ref, "supplier": (data.get("supplier") or "").strip(),
-           "rows": rows, "has_images": any(r["image"] for r in rows)}
+           "rows": rows, "remark": (data.get("remark") or "").strip(),
+           **columns(rows)}
     audit("document", sched.document_id, "PSC_RFQ", actor=actor,
           detail={"ref": ref, "site": site.code, "lines": len(lines),
                   "supplier": ctx["supplier"][:120]})

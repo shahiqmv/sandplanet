@@ -1133,6 +1133,11 @@ class Item(models.Model):
     unit = models.CharField(max_length=10)
     category = models.TextField(blank=True)  # trade/discipline
     brand = models.TextField(blank=True)
+    # The maker's model or part number — "DHP482", "5806B". A supplier
+    # cannot price "Battery Drill, Makita" exactly; the model is what he
+    # quotes against, so it is a field of its own and not a word in the
+    # description or a remark (owner 2026-12-23).
+    model_no = models.CharField(max_length=120, blank=True)
     spec_ref = models.TextField(blank=True)
     notes = models.TextField(blank=True)
     is_active = models.BooleanField(default=True)
@@ -7639,6 +7644,9 @@ class ScheduleLine(models.Model):
                              blank=True, related_name="+")
     description = models.TextField(blank=True)
     make_brand = models.CharField(max_length=120, blank=True)
+    # Model / part number: the line's own, taken from the catalogue item
+    # when it is linked and typed where it is not (owner 2026-12-23).
+    model_no = models.CharField(max_length=120, blank=True)
     specification = models.TextField(blank=True)
     quantity = models.DecimalField(max_digits=12, decimal_places=2,
                                    null=True, blank=True)

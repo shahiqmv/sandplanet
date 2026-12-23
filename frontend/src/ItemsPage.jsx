@@ -5,7 +5,8 @@ import { UNITS } from "./constants.js";
 import { SelectOrOther, buttonStyle, card, ghostButton, inputStyle, td, th }
   from "./ui.jsx";
 
-const EMPTY = { description: "", unit: "", category: "", brand: "" };
+const EMPTY = { description: "", unit: "", category: "", brand: "",
+                model_no: "" };
 
 
 // Clicking an item used to open inputs INSIDE the table row — a description
@@ -16,6 +17,7 @@ function ItemDialog({ item, categories, onClose, onSaved, onError }) {
   const [draft, setDraft] = useState({
     description: item.description || "", unit: item.unit || "",
     category: item.category || "", brand: item.brand || "",
+    model_no: item.model_no || "",
     spec_ref: item.spec_ref || "", notes: item.notes || "",
     is_major: !!item.is_major, is_active: !!item.is_active,
     // null = follow the category; true / false = this item's own answer
@@ -140,6 +142,14 @@ function ItemDialog({ item, categories, onClose, onSaved, onError }) {
               <div style={{ ...field, flex: 1, minWidth: 130 }}>
                 <span style={label}>Brand</span>
                 <input value={draft.brand} onChange={set("brand")}
+                       style={{ ...inputStyle, width: "100%" }} />
+              </div>
+              {/* What a supplier quotes against: printed on a request for
+                  quotation in a column of its own (owner 2026-12-23). */}
+              <div style={{ ...field, flex: 1, minWidth: 130 }}>
+                <span style={label}>Model / part no.</span>
+                <input value={draft.model_no} onChange={set("model_no")}
+                       maxLength={120} placeholder="e.g. DHP482"
                        style={{ ...inputStyle, width: "100%" }} />
               </div>
             </div>
@@ -292,7 +302,7 @@ export default function ItemsPage({ me }) {
         <h2 style={{ marginTop: 0, color: "var(--sp-navy)", fontSize: 17 }}>
           Item Master
         </h2>
-        <input placeholder="Search description / code / category…"
+        <input placeholder="Search description / code / category / brand / model…"
                value={search} onChange={(e) => setSearch(e.target.value)}
                style={{ ...inputStyle, width: 280 }} />
       </div>
@@ -320,6 +330,11 @@ export default function ItemsPage({ me }) {
           <input placeholder="Brand" value={draft.brand}
                  onChange={(e) => setDraft({ ...draft, brand: e.target.value })}
                  style={{ ...inputStyle, width: 110 }} />
+          <input placeholder="Model / part no." value={draft.model_no}
+                 maxLength={120}
+                 onChange={(e) => setDraft({ ...draft,
+                                             model_no: e.target.value })}
+                 style={{ ...inputStyle, width: 130 }} />
           <button onClick={add} disabled={!draft.description || !draft.unit}
                   style={buttonStyle}>Add item</button>
         </div>
@@ -391,7 +406,7 @@ export default function ItemsPage({ me }) {
           <th style={th}>Photo</th>
           <th style={th}>Code</th><th style={th}>Description</th>
           <th style={th}>Unit</th><th style={th}>Category</th>
-          <th style={th}>Brand</th>
+          <th style={th}>Brand / model</th>
           <th style={{ ...th, textAlign: "center" }}>Major</th>
           {canEdit && <th style={th} />}
         </tr></thead>
@@ -437,7 +452,12 @@ export default function ItemsPage({ me }) {
                         style={{ marginLeft: 6, fontSize: 12 }}>🔧</span>
                 )}
               </td>
-              <td style={td}>{item.brand}</td>
+              <td style={td}>{item.brand}
+                {item.model_no && (
+                  <div style={{ fontSize: 11.5, fontWeight: 600 }}>
+                    {item.model_no}</div>
+                )}
+              </td>
               <td style={{ ...td, textAlign: "center" }}>
                 {canEdit ? (
                   <button title={item.is_major ? "Major material"

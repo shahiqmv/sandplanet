@@ -47,6 +47,23 @@ class ItemFieldTests(TestCase):
         self.assertEqual(self.item.brand, "Lafarge")
         self.assertEqual(self.item.spec_ref, "ASTM C150")
 
+    def test_an_item_carries_its_model_and_is_found_by_it(self):
+        """The maker's model or part number is a field of its own, so a
+        request for quotation can name it (owner 2026-12-23)."""
+        self.client.force_authenticate(self.purchasing)
+        r = self.client.post("/api/v1/items", {
+            "description": "Battery Drill", "unit": "nos",
+            "brand": "Makita", "model_no": "DHP482"}, format="json")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(r.data["model_no"], "DHP482")
+        r = self.client.patch(f"/api/v1/items/{r.data['id']}",
+                              {"model_no": "DHP485"}, format="json")
+        self.assertEqual(r.data["model_no"], "DHP485")
+        for q in ("dhp485", "makita"):
+            found = self.client.get(f"/api/v1/items?search={q}").data
+            self.assertEqual([i["description"] for i in found],
+                             ["Battery Drill"])
+
     def test_site_added_item_is_provisional(self):
         # Approval gate ON (owner 2026-07-14): a site-created item is
         # provisional until HO reviews the spelling/category and approves.
@@ -213,6 +230,23 @@ class ItemBulkImportTests(TestCase):
         self.assertEqual(rebar.category, "Civil")
         self.assertTrue(rebar.is_major)
         self.assertEqual(Item.objects.get(description="Bad cat").category, "")
+
+    def test_import_takes_the_model_number(self):
+        f = self._xlsx(
+            [["Battery Drill", "nos", "", "Makita", "DHP482", "", ""]],
+            header=["Description", "Unit", "Category", "Brand", "Model No",
+                    "Spec Ref", "Key material (yes/no)"])
+        r = self.client.post("/api/v1/items/import", {"file": f},
+                             format="multipart")
+        self.assertEqual(r.status_code, 200, r.data)
+        drill = Item.objects.get(description="Battery Drill")
+        self.assertEqual((drill.brand, drill.model_no), ("Makita", "DHP482"))
+        # the template offers the column
+        from openpyxl import load_workbook
+        import io
+        t = self.client.get("/api/v1/items/import-template")
+        head = [c.value for c in load_workbook(io.BytesIO(t.content))["Items"][1]]
+        self.assertIn("Model No", head)
 
     def test_import_requires_description_column(self):
         f = self._xlsx([["kg"]], header=["Unit"])

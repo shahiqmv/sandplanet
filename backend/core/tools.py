@@ -107,7 +107,7 @@ def add_units(site, item, qty, actor, *, source=None, details=None,
         site=site, item=item, name=item.description.strip(),
         category=item.category,
         serial_no=details.get("serial_no", "") if qty == 1 else "",
-        model=details.get("model", ""),
+        model=details.get("model") or item.model_no or "",
         brand=details.get("brand") or item.brand or "",
         notes=details.get("notes", ""),
         source=source or ToolAsset.Source.MOBILISATION,
@@ -156,6 +156,7 @@ def create_from_grn(grn, line, qty, actor):
             name=line.item.description if line.item_id else line.free_text_desc,
             category=line.item.category if line.item_id else "",
             brand=line.item.brand if line.item_id else "",
+            model=line.item.model_no if line.item_id else "",
             source=ToolAsset.Source.GRN, document=grn, added_by=actor)
         made.append(asset)
     if made:

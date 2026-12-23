@@ -41,12 +41,17 @@ VIEW_ROLES = ("HO_PURCHASING", "DIRECTOR", "SIGNATORY", "FINANCE", "QS",
 # nobody could enter a country or a lead time, and the order-by date that
 # depends on them could never be worked out (owner 2026-08-30).
 _PLAN_FIELDS = ("bundle", "category", "description", "make_brand",
-                "specification", "uom", "trade", "remarks")
+                "model_no", "specification", "uom", "trade", "remarks")
 # The PM owns the schedule after the QS has built it, and the remark is the
 # living part of it — what the client reads, updated as things move. It is
 # open to the project team at EVERY stage, submitted, confirmed or signed
 # off; the rest of the line still waits for a reopen (owner 2026-10-06).
-_LIVE_FIELDS = ("remarks",)
+#
+# The model number is open in the same way: it is pinned down while prices
+# are being asked for, which is often after the plan is signed, and a
+# request for quotation is only as exact as the model on it (owner
+# 2026-12-23).
+_LIVE_FIELDS = ("remarks", "model_no")
 _COMM_FIELDS = ("planned_supplier",)
 # Written from both sides — see _apply_sourcing.
 _SOURCING_FIELDS = ("source_country",)
@@ -337,6 +342,9 @@ def seed_from_bom(sched, actor, data=None):
             ScheduleLine.objects.create(
                 schedule=sched, section=section, project=project, item=b.item,
                 description=b.item.description, uom=b.item.unit,
+                # what the catalogue knows of the make goes with the item
+                make_brand=(b.item.brand or "")[:120],
+                model_no=b.item.model_no,
                 quantity=b.qty, supply_by="CONTRACTOR", created_by=actor,
                 remarks=b.remarks)
         _renumber(section)
@@ -385,11 +393,12 @@ def update_line(line, data, actor):
                 if f not in _LIVE_FIELDS and f in data
                 and str(data.get(f) or "") != str(getattr(line, f, "") or "")]
         if held or not any(f in data for f in _LIVE_FIELDS):
-            return ("At this stage only the remarks can be changed — reopen "
-                    "the schedule to change the line itself.")
+            return ("At this stage only the model and the remarks can be "
+                    "changed — reopen the schedule to change the line "
+                    "itself.")
         for f in _LIVE_FIELDS:
             if f in data:
-                setattr(line, f, (data.get(f) or "").strip())
+                setattr(line, f, _clipped(f, data.get(f)))
     else:
         return "This line can't be edited at its current stage by your role."
     line.save()
@@ -433,8 +442,8 @@ SPLIT_ROLES = (*PROPOSE_ROLES, *CONFIRM_ROLES)   # operational, like doc-linking
 # order links (ipr/shipment/grn), production stage, quotes or award — each split
 # gets its own IPR and tracks independently.
 _SPLIT_COPY = ("project_id", "category", "item_id", "description", "make_brand",
-               "specification", "uom", "trade", "supply_by", "required_date",
-               "tds_required", "remarks", "planned_supplier", "source_country",
+               "model_no", "specification", "uom", "trade", "supply_by",
+               "required_date", "tds_required", "remarks", "planned_supplier", "source_country",
                "currency", "lead_time_days", "shipping_days",
                "clearance_days", "order_by_date", "mar_id")
 
@@ -522,10 +531,17 @@ def set_reference_image(line, upload, actor):
     return None
 
 
+def _clipped(field, value):
+    """A typed value, trimmed and no longer than its column."""
+    value = (value or "").strip()
+    limit = ScheduleLine._meta.get_field(field).max_length
+    return value[:limit] if limit else value
+
+
 def _apply_plan(line, data):
     for f in _PLAN_FIELDS:
         if f in data:
-            setattr(line, f, (data.get(f) or "").strip())
+            setattr(line, f, _clipped(f, data.get(f)))
 
 
 def _apply_required(line, data):
@@ -795,6 +811,7 @@ def line_dict(line, values=True):
         "item_id": line.item_id,
         "item_code": line.item.code if line.item_id else "",
         "make_brand": line.make_brand, "specification": line.specification,
+        "model_no": line.model_no,
         "quantity": line.quantity, "uom": line.uom,
         "trade": line.trade, "supply_by": line.supply_by,
         "required_date": line.required_date, "tds_required": line.tds_required,

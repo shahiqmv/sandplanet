@@ -193,6 +193,106 @@ class ProcurementScheduleTests(TestCase):
                              format="json")
         self.assertIn("RFQ-SJR-002", r["Content-Disposition"])
 
+    def _rfq_text(self, pk, body):
+        import fitz
+        r = self.client.post(f"/api/v1/procurement-schedules/{pk}/rfq.pdf",
+                             body, format="json")
+        self.assertEqual(r.status_code, 200, getattr(r, "data", None))
+        doc = fitz.open("pdf", r.content)
+        text = " ".join(" ".join(p.get_text().split()) for p in doc)
+        doc.close()
+        return text
+
+    def test_an_rfq_names_the_model_and_carries_each_lines_remark(self):
+        """A supplier asked for "Battery Drill, Makita" quotes whichever
+        drill he likes. The model is a field of the line and a column of
+        the RFQ, and the line's remark is printed beside it (owner
+        2026-12-23)."""
+        from .models import Item, ScheduleLine
+        pk = self._open()
+        r = self._add_line(pk, description="Battery Drill",
+                           make_brand="Makita", model_no="DHP482",
+                           quantity="4", uom="nos",
+                           remarks="With two batteries and charger")
+        self.assertEqual(r.status_code, 201, r.data)
+        self.assertEqual(
+            [ln["model_no"] for ln in r.data["lines"]], ["DHP482"])
+        # a line with no make or model of its own takes the catalogue's
+        saw = Item.objects.create(code="ITM-70001", unit="nos",
+                                  description="Circular Power Saw 7in",
+                                  brand="Makita", model_no="5806B")
+        self._add_line(pk, description="ITM-70001 — Circular Power Saw 7in",
+                       item_id=saw.id, quantity="2", uom="nos")
+        self._add_line(pk, description="Sanding paper - 120",
+                       quantity="10", uom="roll")
+        ids = list(ScheduleLine.objects.filter(schedule__pk=pk)
+                   .order_by("id").values_list("id", flat=True))
+        self.client.force_authenticate(self.qs)
+        text = self._rfq_text(pk, {"line_ids": ids,
+                                   "remark": "Quote delivered to the jetty."})
+        for want in ("Model", "DHP482", "5806B", "Remarks",
+                     "With two batteries and charger",
+                     "Quote delivered to the jetty.", "Sanding paper - 120"):
+            self.assertIn(want, text)
+        # our own catalogue code means nothing to a supplier
+        self.assertNotIn("ITM-70001", text)
+        self.assertIn("Circular Power Saw 7in", text)
+        # the remark is also the plan's running note — it can be left off,
+        # and then there is no column for it
+        text = self._rfq_text(pk, {"line_ids": ids, "line_remarks": False})
+        self.assertNotIn("With two batteries", text)
+        self.assertNotIn("Remarks", text)
+        self.assertIn("DHP482", text)
+        # a list with no model on it has no Model column
+        text = self._rfq_text(pk, {"line_ids": ids[2:]})
+        self.assertNotIn("Model", text)
+
+    def test_the_model_can_be_set_after_the_plan_has_gone_for_sign_off(self):
+        """The model is pinned down while prices are asked for, which is
+        often after the schedule has been submitted — it stays open with
+        the remark; the rest of the line still waits for a reopen."""
+        from .models import ScheduleLine
+        pk = self._open()
+        self._add_line(pk, description="Sander Machine", make_brand="Makita",
+                       quantity="3", uom="nos")
+        line = ScheduleLine.objects.get(schedule__pk=pk)
+        self.client.force_authenticate(self.pm)
+        r = self.client.post(f"/api/v1/procurement-schedules/{pk}/submit")
+        self.assertEqual(r.status_code, 200, r.data)
+        url = f"/api/v1/procurement-schedule-lines/{line.id}"
+        r = self.client.patch(url, {"model_no": "BO3710",
+                                    "remarks": "Orbital, 93 x 185 mm"},
+                              format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        line.refresh_from_db()
+        self.assertEqual((line.model_no, line.remarks),
+                         ("BO3710", "Orbital, 93 x 185 mm"))
+        r = self.client.patch(url, {"make_brand": "Bosch"}, format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("model", r.data["detail"])
+        # typed longer than the column, it is cut and not refused
+        r = self.client.patch(url, {"model_no": "X" * 200}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        line.refresh_from_db()
+        self.assertEqual(len(line.model_no), 120)
+
+    def test_a_line_seeded_from_the_bom_takes_the_items_make_and_model(self):
+        from .models import BomItem, Item, ScheduleLine
+        drill = Item.objects.create(code="ITM-70002", unit="nos",
+                                    description="Battery Drill",
+                                    brand="Makita", model_no="DHP482")
+        BomItem.objects.create(project=self.project, item=drill, qty=4,
+                               remarks="For the joinery crew")
+        pk = self._open()
+        self.client.force_authenticate(self.pm)
+        r = self.client.post(
+            f"/api/v1/procurement-schedules/{pk}/seed-bom",
+            {"project_id": self.project.id}, format="json")
+        self.assertIn(r.status_code, (200, 201), r.data)
+        line = ScheduleLine.objects.get(schedule__pk=pk, item=drill)
+        self.assertEqual((line.make_brand, line.model_no, line.remarks),
+                         ("Makita", "DHP482", "For the joinery crew"))
+
     def test_an_rfq_needs_items_from_this_schedule(self):
         pk = self._open()
         self._add_line(pk)
@@ -396,7 +496,7 @@ class ProcurementScheduleTests(TestCase):
             f"/api/v1/procurement-schedule-lines/{line_id}",
             {"description": "Something else"}, format="json")
         self.assertEqual(r.status_code, 400)
-        self.assertIn("only the remarks", r.data["detail"])
+        self.assertIn("only the model and the remarks", r.data["detail"])
         r = self.client.patch(
             f"/api/v1/procurement-schedule-lines/{line_id}",
             {"remarks": "Supplier confirmed shipping 12 Oct"}, format="json")

@@ -350,7 +350,9 @@ function LineRow({ ln, c, member, sel, on, pick }) {
             {ln.client_stale && <div style={{ color: "var(--amber-fg)",
               fontSize: 10.5 }}>⚠ client update overdue</div>}</div>
         </div></td>
-      <td style={cell}>{ln.make_brand || "—"}</td>
+      <td style={cell}>{ln.make_brand || (ln.model_no ? "" : "—")}
+        {ln.model_no && <div style={{ fontSize: 11.5, fontWeight: 600 }}>
+          {ln.model_no}</div>}</td>
       <td style={cell}>{ln.quantity != null
         ? `${Number(ln.quantity)}${ln.uom ? " " + ln.uom : ""}`
         : (ln.uom || "—")}</td>
@@ -937,7 +939,8 @@ function ScheduleDetail({ id, me, onBack, onDeleted, onOpenDoc,
               variants, or items one by one.</span>
             {rfqSel.size > 0 && <>
               <Btn variant="primary" disabled={busy}
-                onClick={() => setRfqForm({ supplier: "" })}>
+                onClick={() => setRfqForm({ supplier: "", remark: "",
+                                            line_remarks: true })}>
                 Prepare RFQ</Btn>
               <button style={linkBtn} onClick={() => setRfqSel(new Set())}>
                 clear</button></>}
@@ -949,11 +952,30 @@ function ScheduleDetail({ id, me, onBack, onDeleted, onOpenDoc,
           <h3 style={{ marginTop: 0 }}>Request for quotation — {rfqSel.size}{" "}
             item{rfqSel.size === 1 ? "" : "s"}</h3>
           <p style={{ fontSize: 12.5, color: "var(--muted)", marginTop: 0 }}>
-            A running list of the items — photo, description, make, unit and
-            quantity — addressed to the supplier under an RFQ reference.</p>
+            A running list of the items — photo, description, make, model,
+            unit and quantity — addressed to the supplier under an RFQ
+            reference.</p>
           <label style={fld}>Supplier (addressed to) — optional
             <input style={inputStyle} value={rfqForm.supplier} autoFocus
-              onChange={(e) => setRfqForm({ supplier: e.target.value })} />
+              onChange={(e) => setRfqForm({ ...rfqForm,
+                                            supplier: e.target.value })} />
+          </label>
+          {/* The remark is the same one the client reads on the plan, and
+              later in the job it says where an order stands — so it can be
+              left off (owner 2026-12-23). */}
+          <label style={{ display: "flex", gap: 8, alignItems: "center",
+                          fontSize: 13, margin: "10px 0 4px" }}>
+            <input type="checkbox" checked={rfqForm.line_remarks}
+              onChange={(e) => setRfqForm({ ...rfqForm,
+                                            line_remarks: e.target.checked })} />
+            Print each item's remark in a Remarks column
+          </label>
+          <label style={fld}>A note to the supplier — optional
+            <textarea style={{ ...inputStyle, resize: "vertical" }} rows={2}
+              value={rfqForm.remark}
+              placeholder="Printed under the list: delivery place, quote by…"
+              onChange={(e) => setRfqForm({ ...rfqForm,
+                                            remark: e.target.value })} />
           </label>
           {error && <p style={{ color: "var(--red-fg)" }}>{error}</p>}
           <div style={{ marginTop: 12, display: "flex", gap: 8 }}>
@@ -1646,7 +1668,8 @@ function LineForm({ mode, c, me, line, onCancel, onSaved, focusProject }) {
         // the project this item is for: the tab's own, else the only one
         project_id: focusProject
           || ((c.projects || []).length === 1 ? c.projects[0].id : ""),
-        description: "", item_id: null, make_brand: "", specification: "",
+        description: "", item_id: null, make_brand: "", model_no: "",
+        specification: "",
         category: "", quantity: "", uom: "", required_date: "",
         tds_required: false });
   const [busy, setBusy] = useState(false);
@@ -1674,8 +1697,12 @@ function LineForm({ mode, c, me, line, onCancel, onSaved, focusProject }) {
   function pickDescription(v) {
     const match = items.find((it) =>
       it.description.toLowerCase() === v.trim().toLowerCase());
+    // the catalogue's make and model come with the item, where the line
+    // has none of its own yet
     if (match) patch({ description: match.description, item_id: match.id,
-      uom: match.unit || f.uom, category: match.category || f.category });
+      uom: match.unit || f.uom, category: match.category || f.category,
+      make_brand: f.make_brand || match.brand || "",
+      model_no: f.model_no || match.model_no || "" });
     else patch({ description: v, item_id: null });
   }
   async function addToCatalog() {
@@ -1703,7 +1730,8 @@ function LineForm({ mode, c, me, line, onCancel, onSaved, focusProject }) {
       } else {
         await api(`/procurement-schedule-lines/${line.id}`,
           { method: "PATCH",
-            body: remarksOnly ? { remarks: f.remarks || "" } : f });
+            body: remarksOnly ? { remarks: f.remarks || "",
+                                  model_no: f.model_no || "" } : f });
       }
       if (lineId && imgFile) {
         const fd = new FormData();
@@ -1731,19 +1759,21 @@ function LineForm({ mode, c, me, line, onCancel, onSaved, focusProject }) {
   return (
     <div style={{ ...card, marginTop: 10, border: "1px solid var(--sky)" }}>
       <div style={{ fontWeight: 600, marginBottom: 8 }}>
-        {isNew ? "New line" : remarksOnly ? "Update the remark"
+        {isNew ? "New line" : remarksOnly ? "Update the model and the remark"
           : commercial ? "Confirm commercial fields"
           : "Edit line"}</div>
       {err && <p style={{ color: "var(--red-fg)" }}>{err}</p>}
       {remarksOnly ? (
         <div style={grid}>
+          <L k="Model / part no."><input style={inputStyle} maxLength={120}
+            value={f.model_no || ""} onChange={set("model_no")} /></L>
           <L k="Remarks" wide><input style={inputStyle} value={f.remarks || ""}
             autoFocus onChange={set("remarks")} /></L>
           <p style={{ gridColumn: "1 / -1", fontSize: 12, margin: 0,
                       color: "var(--muted)" }}>
             The schedule is with {c.status === "SUBMITTED" ? "Purchasing"
               : c.status === "CONFIRMED" ? "the Director" : "the client"}:
-            only the remark can be changed here. Reopen the schedule to change
+            only the model and the remark can be changed here. Reopen the schedule to change
             the line itself.</p>
         </div>
       ) : !commercial ? (
@@ -1779,6 +1809,9 @@ function LineForm({ mode, c, me, line, onCancel, onSaved, focusProject }) {
           </L>
           <L k="Make / brand"><input style={inputStyle} value={f.make_brand}
             onChange={set("make_brand")} /></L>
+          <L k="Model / part no."><input style={inputStyle} maxLength={120}
+            value={f.model_no || ""} placeholder="e.g. DHP482"
+            onChange={set("model_no")} /></L>
           <L k="Reference image">
             {imgFile ? (
               <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
