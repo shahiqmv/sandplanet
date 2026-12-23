@@ -115,8 +115,9 @@ def _planet_sales(date_from, date_to, co, used):
     for mi in (ManualInvoice.objects.filter(
             is_void=False, status="APPROVED", superseded_at__isnull=True,
             invoice_date__gte=date_from, invoice_date__lte=date_to)
-            .select_related("project__site", "project__bill_to_site")):
-        site = billing.client_site(mi.project)
+            .select_related("project__site", "project__bill_to_site",
+                            "bill_to_site")):
+        site = billing.invoice_client_site(mi)
         gst = mi.gst_amount or ZERO
         docs.append(("MINV", mi, mi.net_amount if mi.net_amount is not None
                      else mi.amount - gst, gst, site.client_tin,

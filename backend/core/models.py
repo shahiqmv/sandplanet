@@ -6489,6 +6489,15 @@ class ManualInvoice(models.Model):
     bills_claim = models.ForeignKey(
         "ProgressClaim", on_delete=models.SET_NULL, null=True, blank=True,
         related_name="billing_invoices")
+    # The site whose client THIS invoice is addressed to, when it is not the
+    # project's. One job, one claim, certified once — and billed to two of
+    # the owner's companies, each under its own letter of award: the claim
+    # is billed through two invoices and each names its own company (owner
+    # 2026-12-23). Empty = the project's client. Read through
+    # core/billing.py.
+    bill_to_site = models.ForeignKey(
+        Site, on_delete=models.PROTECT, null=True, blank=True,
+        related_name="billed_invoices")
     created_by = models.ForeignKey(User, on_delete=models.PROTECT, null=True,
                                    blank=True, related_name="+")
     created_at = models.DateTimeField(auto_now_add=True)

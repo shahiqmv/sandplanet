@@ -136,7 +136,8 @@ def create_official_receipt(data, actor):
         elif row.get("manual_invoice_id"):
             mi = billing.billed_to(ManualInvoice.objects.filter(
                 pk=row["manual_invoice_id"],
-                is_void=False, status="APPROVED"), site.id).first()
+                is_void=False, status="APPROVED"), site.id,
+                invoice="").first()
             if mi is None:
                 return None, ("An invoice on this receipt isn't a live invoice "
                               "for this client.")

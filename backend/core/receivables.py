@@ -94,7 +94,7 @@ def contract_currency(project):
     return "USD"
 
 
-def _invoice_claims(site_id=None):
+def _invoice_claims(site_id=None, work_site_id=None):
     """Certified/paid claims that carry a tax invoice (the receivables), newest
     invoice first is not needed — callers sort as they wish."""
     qs = (ProgressClaim.objects
@@ -106,10 +106,12 @@ def _invoice_claims(site_id=None):
                           "project__bill_to_site"))
     if site_id is not None:
         qs = billing.billed_to(qs, site_id)
+    if work_site_id is not None:
+        qs = qs.filter(project__site_id=work_site_id)
     return list(qs)
 
 
-def _manual_invoices(site_id=None):
+def _manual_invoices(site_id=None, work_site_id=None):
     """Non-void manual invoices (historical + Planet-issued) — receivables that
     didn't come through the claim flow."""
     # A superseded invoice is not dropped from history, but it is no longer
@@ -120,9 +122,12 @@ def _manual_invoices(site_id=None):
     qs = (ManualInvoice.objects.filter(is_void=False, status="APPROVED",
                                        superseded_at__isnull=True)
           .select_related("project", "project__site",
-                          "project__bill_to_site"))
+                          "project__bill_to_site", "bill_to_site"))
     if site_id is not None:
-        qs = billing.billed_to(qs, site_id)
+        # the invoice's own company first, then the project's
+        qs = billing.billed_to(qs, site_id, invoice="")
+    if work_site_id is not None:
+        qs = qs.filter(project__site_id=work_site_id)
     return list(qs)
 
 
@@ -145,13 +150,21 @@ def invoice_links(source, ident, manual=None):
                                else None)}
 
 
-def invoice_rows(site_id=None, as_of=None, only_outstanding=False):
+def invoice_rows(site_id=None, as_of=None, only_outstanding=False,
+                 work_site_id=None):
     """One row per tax invoice — from certified claims AND manual invoices —
     with amount / received / outstanding and its aging bucket relative to
-    `as_of` (default today)."""
+    `as_of` (default today).
+
+    `site_id` asks by who OWES it: the client's account, which is what a
+    statement, a receipt and the aging by client are about. `work_site_id`
+    asks by where the WORK is — the project's own site, its cost centre —
+    which is what a report by site means: an invoice addressed to another
+    of the owner's companies is still that site's revenue and its money to
+    collect (owner 2026-12-23)."""
     as_of = as_of or _today()
-    claims = _invoice_claims(site_id)
-    manual = _manual_invoices(site_id)
+    claims = _invoice_claims(site_id, work_site_id)
+    manual = _manual_invoices(site_id, work_site_id)
     rc = _received_by_claim([c.id for c in claims])
     rm = _received_by_manual([m.id for m in manual])
     rows = []
@@ -171,8 +184,13 @@ def invoice_rows(site_id=None, as_of=None, only_outstanding=False):
             "project_title": project.title,
             # the CLIENT's site — the account the money is owed on — which
             # is the project's own unless it is billed to another's
-            "site_id": billing.client_site_id(project),
+            "site_id": (billing.invoice_client_site_id(manual)
+                        if manual is not None
+                        else billing.client_site_id(project)),
             "project_site_code": project.site.code,
+            "client": (billing.invoice_client_name(manual)
+                       if manual is not None
+                       else billing.client_name(project)),
             "invoice_date": inv_date, "due_date": dd,
             "days_overdue": max(overdue, 0),
             "amount": amt, "received": got, "outstanding": out,
@@ -319,7 +337,8 @@ def client_statement(site, date_from=None, date_to=None):
     manual = [m for m in _manual_invoices(site.id)
               if m.invoice_date <= date_to]
     receipts = list(billing.billed_to(
-        ClientReceipt.objects.filter(received_on__lte=date_to), site.id)
+        ClientReceipt.objects.filter(received_on__lte=date_to), site.id,
+        invoice="manual_invoice")
         .select_related("project", "claim", "manual_invoice"))
 
     txns = []
@@ -400,6 +419,7 @@ def invoice_detail(source, ident):
     arrived at, what has been received against it, and its documents. For a
     claim the figures are the ones printed on its tax invoice."""
     as_of = _today()
+    own_site = None          # a manual invoice's own company, when it has one
     if source == "CLAIM":
         c = (ProgressClaim.objects.select_related("project", "project__site",
                                                   "certified_by", "created_by")
@@ -431,10 +451,12 @@ def invoice_detail(source, ident):
     else:
         m = (ManualInvoice.objects.select_related("project", "project__site",
                                                   "created_by",
-                                                  "superseded_by")
+                                                  "superseded_by",
+                                                  "bill_to_site")
              .filter(pk=ident).first())
         if m is None:
             return None
+        own_site = billing.invoice_client_site(m)
         project, amount = m.project, _q2(m.amount)
         inv_date, dd = m.invoice_date, m.effective_due_date
         receipts = ClientReceipt.objects.filter(manual_invoice=m)
@@ -473,7 +495,7 @@ def invoice_detail(source, ident):
     got = sum((r["amount"] for r in rec), ZERO)
     out = amount - got
     overdue = (as_of - dd).days
-    site = billing.client_site(project)
+    site = own_site or billing.client_site(project)
     body.update({
         "source": source, "id": ident,
         "project_id": project.id, "project_code": project.code,

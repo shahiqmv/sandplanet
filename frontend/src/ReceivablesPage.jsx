@@ -750,6 +750,9 @@ function ManualInvoices({ canManual }) {
                   <div style={{ color: "var(--muted)", fontSize: 11 }}>
                     {ORIGIN_LABEL[mi.origin]}
                     {mi.description ? ` · ${mi.description}` : ""}</div>
+                  {mi.billed_to?.other && (
+                    <div style={{ color: "var(--muted)", fontSize: 11 }}>
+                      Billed to {mi.billed_to.client}</div>)}
                 </td>
                 <td style={td}>{mi.project_code}</td>
                 <td style={td}>
@@ -871,10 +874,16 @@ function ManualInvoiceForm({ invoice, presets, onDone, onCancel }) {
       ? invoice.due_date : "",
     gst_pct: String(Number(invoice.gst_pct)), currency: invoice.currency,
     description: invoice.description || "", note: invoice.note || "",
+    bill_to_site: invoice.bill_to_site ? String(invoice.bill_to_site) : "",
   } : {
     origin: "HISTORICAL", project_id: "", invoice_no: "",
     invoice_date: new Date().toISOString().slice(0, 10), due_date: "",
-    gst_pct: "8", currency: "USD", description: "", note: "" });
+    gst_pct: "8", currency: "USD", description: "", note: "",
+    bill_to_site: "" });
+  // Who the invoice can be addressed to: the project's client unless said
+  // otherwise — one claim billed to two of the owner's companies.
+  const [billTo, setBillTo] = useState(null);
+  const [firstProject, setFirstProject] = useState(true);
   const [lines, setLines] = useState(invoice && invoice.lines.length
     ? invoice.lines.map(formLine) : [blankLine()]);
   const [file, setFile] = useState(null);
@@ -900,6 +909,17 @@ function ManualInvoiceForm({ invoice, presets, onDone, onCancel }) {
     setForm((f) => ({ ...f, project_id: "",
                       currency: (site?.currency || "USD").toUpperCase() }));
   }, [siteId]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!form.project_id) { setBillTo(null); return; }
+    api(`/projects/${form.project_id}/bill-to`)
+      .then((r) => setBillTo(r.invoice || null)).catch(() => setBillTo(null));
+    // an invoice being edited keeps who it is addressed to on first load;
+    // another project starts from that project's own client
+    if (firstProject && invoice) { setFirstProject(false); return; }
+    setFirstProject(false);
+    setForm((f) => ({ ...f, bill_to_site: "" }));
+  }, [form.project_id]);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
   const issued = form.origin === "ISSUED";
@@ -959,6 +979,8 @@ function ManualInvoiceForm({ invoice, presets, onDone, onCancel }) {
         if (form[k] !== "" && form[k] != null) fd.append(k, form[k]);
       });
       if (!issued) fd.append("invoice_no", form.invoice_no);
+      // always sent: empty is "the project's client"
+      fd.append("bill_to_site", form.bill_to_site || "");
       fd.append("lines", JSON.stringify(clean));
       if (submit) fd.append("submit", "true");
       if (file) fd.append("attachment", file);
@@ -1072,6 +1094,17 @@ function ManualInvoiceForm({ invoice, presets, onDone, onCancel }) {
               <option key={p.id} value={p.id}>{p.code} — {p.title}</option>
             ))}
           </select></Field>
+        {billTo && (
+          <Field label="Billed to">
+            <select value={form.bill_to_site} onChange={set("bill_to_site")}
+              style={sel}
+              title="Change it only when this invoice goes to another of the owner's companies. The project, its claim and its revenue stay where they are.">
+              <option value="">{billTo.default.client}</option>
+              {billTo.options.map((o) => (
+                <option key={o.site_id} value={o.site_id}>
+                  {o.client} ({o.site_code})</option>
+              ))}
+            </select></Field>)}
       </div>
 
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap",

@@ -1099,7 +1099,9 @@ function BillingInvoices({ claimId, onClose, onSaved }) {
                   onChange={(e) => setPick({ ...pick, [i.id]: e.target.checked })} /></td>
                 <td style={{ ...td, fontWeight: 600 }}>{i.invoice_no}</td>
                 <td style={td}>{i.invoice_date}</td>
-                <td style={td}>{i.description}</td>
+                <td style={td}>{i.description}
+                  <div style={{ color: "var(--muted)", fontSize: 11 }}>
+                    {i.client}</div></td>
                 <td style={{ ...td, textAlign: "right" }}>{i.currency} {money(i.amount)}</td>
                 <td style={{ ...td, textAlign: "right" }}>{money(i.received)}</td>
               </tr>))}

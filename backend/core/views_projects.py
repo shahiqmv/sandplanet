@@ -277,6 +277,9 @@ def project_bill_to(request, pk):
                           or project.site.name},
         "bill_to_site": project.bill_to_site_id,
         "options": billing.options(project),
+        # for an invoice of the project: where it goes unless said
+        # otherwise, and the other companies it could be addressed to
+        "invoice": billing.invoice_options(project),
         "can_change": request.user.has_any(BILL_TO_ROLES),
         "locked": billing.has_invoices(project),
     })

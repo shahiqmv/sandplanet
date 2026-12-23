@@ -19,8 +19,9 @@ from django.db import transaction
 from django.db.models import Q as models_Q
 from django.db.models import Sum
 
+from . import billing
 from .audit import audit
-from .commercial import (_employer, _fmt_money, _next_invoice_no, _q2,
+from .commercial import (_employer_of, _fmt_money, _next_invoice_no, _q2,
                          amount_in_words)
 from .models import ManualInvoice, Project
 
@@ -129,7 +130,19 @@ def _clean(data, actor, mi=None):
                             "net must be more than zero.")
     if t["amount"] <= ZERO:
         return None, None, "The invoice total must be more than zero."
+    # Who it is addressed to, when not the project's client. A form that
+    # does not send the field leaves an invoice being edited as it is.
+    if "bill_to_site" in data:
+        bill_to, err = billing.site_for_invoice(project,
+                                                data.get("bill_to_site"))
+        if err:
+            return None, None, err
+    else:
+        bill_to = mi.bill_to_site if mi and mi.bill_to_site_id else None
+        if bill_to and bill_to.id == billing.client_site_id(project):
+            bill_to = None
     fields = {"project": project, "origin": origin,
+              "bill_to_site": bill_to,
               "invoice_date": data["invoice_date"],
               "due_date": data.get("due_date") or None,
               "currency": (data.get("currency") or "USD")[:3].upper(),
@@ -189,7 +202,8 @@ def create_manual_invoice(data, actor):
         _write_lines(mi, lines)
     audit("project", mi.project_id, "MANUAL_INVOICE_CREATED", actor=actor,
           detail={"invoice": label(mi), "origin": mi.origin,
-                  "lines": len(lines), "amount": str(mi.amount)})
+                  "lines": len(lines), "amount": str(mi.amount),
+                  "billed_to": billing.invoice_client_site(mi).code})
     if _truthy(data.get("submit"), default=False):
         err = submit(mi, actor)
         if err:
@@ -223,7 +237,8 @@ def update_manual_invoice(mi, data, actor):
         _write_lines(mi, lines)
     audit("project", mi.project_id, "MANUAL_INVOICE_EDITED", actor=actor,
           detail={"invoice": label(mi), "revision": mi.revision,
-                  "amount": str(mi.amount)})
+                  "amount": str(mi.amount),
+                  "billed_to": billing.invoice_client_site(mi).code})
     if _truthy(data.get("submit"), default=False):
         return submit(mi, actor)
     return None
@@ -414,6 +429,13 @@ def manual_invoice_dict(mi, user=None):
         "superseded_at": mi.superseded_at,
         "project_id": mi.project_id, "project_code": mi.project.code,
         "project_title": mi.project.title, "site_id": mi.project.site_id,
+        # the company it is addressed to; `other` when not the project's
+        "bill_to_site": mi.bill_to_site_id,
+        "billed_to": {
+            "site_id": billing.invoice_client_site_id(mi),
+            "site_code": billing.invoice_client_site(mi).code,
+            "client": billing.invoice_client_name(mi),
+            "other": bool(mi.bill_to_site_id)},
         "invoice_date": mi.invoice_date, "due_date": mi.effective_due_date,
         "currency": mi.currency, "net_amount": mi.net_amount,
         "gst_pct": mi.gst_pct, "gst_amount": mi.gst_amount, "amount": amt,
@@ -471,7 +493,8 @@ def manual_invoice_pdf_context(mi):
     t = totals(all_lines, mi.gst_pct)
     return {
         "logo_src": logo_src(), "co": company_info(),
-        "employer": _employer(mi.project), "mi": mi, "project": mi.project,
+        "employer": _employer_of(billing.invoice_client_site(mi)),
+        "mi": mi, "project": mi.project,
         "currency": mi.currency,
         "lines": [row(ln) for ln in all_lines if ln.kind != "DEDUCTION"],
         "less_before": [row(ln) for ln in all_lines
@@ -635,7 +658,8 @@ def billing_options(claim):
         return {"id": m.id, "invoice_no": m.invoice_no,
                 "invoice_date": m.invoice_date, "amount": m.amount,
                 "currency": m.currency, "description": m.description,
-                "received": got, "linked": m.bills_claim_id == claim.id}
+                "received": got, "linked": m.bills_claim_id == claim.id,
+                "client": billing.invoice_client_name(m)}
     qs = (ManualInvoice.objects.filter(project=claim.project, is_void=False,
                                        status="APPROVED",
                                        superseded_at__isnull=True)

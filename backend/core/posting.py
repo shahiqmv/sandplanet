@@ -454,7 +454,7 @@ def _manual_invoices(ctx, hold):
         what, key = f"Invoice {mi.invoice_no}", f"MINV:{mi.id}"
         try:
             site, project = mi.project.site, mi.project
-            client = billing.client_name(project)
+            client = billing.invoice_client_name(mi)
             cur = (mi.currency or BASE).upper()
             fcur = cur if cur != BASE else ""
             dims = {"site": site, "project": project, "party": client}
@@ -579,7 +579,7 @@ def _receipts(ctx, hold):
             cur = line_currency(r)
             fcur = cur if cur != BASE else ""
             site = r.project.site
-            client = billing.client_name(r.project)
+            client = billing.receipt_client_name(r)
             amt = q2(r.amount)
             e = Entry(key, r.received_on, f"{what} · {client}",
                       r.reference or "", r.id)

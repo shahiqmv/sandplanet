@@ -2034,7 +2034,11 @@ def _employer(project):
     site (the resort relationship); the site the project is billed to, when
     that is not its own."""
     from .billing import client_site
-    s = client_site(project)
+    return _employer_of(client_site(project))
+
+
+def _employer_of(s):
+    """The client block of a site, as printed on what the client is sent."""
     return {
         "name": s.client_name or s.name,
         "address": s.client_address, "contact": s.client_contact,

@@ -8,7 +8,7 @@ from decimal import Decimal
 
 from . import fx, vouchers
 from .imports import payments_due
-from .models import Payable, Site
+from .models import Payable
 from .receivables import BUCKET_LABELS, BUCKETS, _bucket, invoice_rows
 from .reports import col, kpi, section, sum_rows
 
@@ -26,16 +26,15 @@ def _bucket_cols():
 def build(ctx):
     rate = fx.usd_rate()
     on = ctx.end
-    sites = {s.id: s for s in Site.objects.all()}
-
     # ---- receivables, invoice by invoice
     inv = []
+    # by the site the work is on — its revenue, its money to collect —
+    # under the name of the company each invoice is addressed to
     for sid in ctx.site_ids:
-        for r in invoice_rows(site_id=sid, as_of=on, only_outstanding=True):
-            s = sites.get(r["site_id"])
+        for r in invoice_rows(work_site_id=sid, as_of=on,
+                              only_outstanding=True):
             inv.append({
-                "site": s.code if s else "", "client": (s.client_name.strip()
-                                                       or s.name) if s else "",
+                "site": r["project_site_code"], "client": r["client"],
                 "project": r["project_code"], "invoice": r["invoice_no"],
                 "invoice_date": r["invoice_date"], "due": r["due_date"],
                 "overdue": max(r["days_overdue"] or 0, 0),
