@@ -553,6 +553,153 @@ class QuotationPdfRowsTests(SalesFrontBase):
                                  "H:Tools", "Trowel"])
 
 
+class QuotationSignerTests(SalesFrontBase):
+    """Under "Authorised by" a quotation printed Managing Director for
+    whoever authorised it, unless Sales Manager was his main role — and since
+    it became added access it is nobody's (owner 2026-12-24)."""
+
+    def authorised_by(self, user):
+        d = self.new_order()
+        self.put_lines(d["id"], [self.TILE])
+        r = self.client.post(f"/api/v1/trading/orders/{d['id']}/quotations")
+        q = r.data["quotations"][0]
+        self.login(user)
+        r = self.client.post(
+            f"/api/v1/trading/orders/{d['id']}/quotations/{q['id']}/authorise")
+        self.assertEqual(r.status_code, 200, r.data)
+        return TradingQuotation.objects.get(id=q["id"])
+
+    def signer(self, user):
+        return trading.quotation_context(self.authorised_by(user))["signer"]
+
+    def test_the_title_is_the_authorisers_own(self):
+        CompanyParameter.objects.update_or_create(
+            key="company_signee_designation", defaults={"value": "Managing Director"})
+        # an accountant given Sales Manager as added access, no title on record
+        acc = make_user("acc7", User.Role.FINANCE)
+        acc.extra_roles = ["SALES", "SALES_MANAGER"]
+        acc.save(update_fields=["extra_roles"])
+        self.assertEqual(self.signer(acc),
+                         {"name": acc.full_name, "designation": "Sales Manager"})
+        # his own title, once it is on record, is what prints
+        acc.designation = "Finance Manager"
+        acc.save(update_fields=["designation"])
+        self.assertEqual(self.signer(acc)["designation"], "Finance Manager")
+        # the main-role Sales Manager is unchanged
+        self.assertEqual(self.signer(self.sm)["designation"], "Sales Manager")
+
+    def test_nobody_borrows_the_company_signees_title(self):
+        CompanyParameter.objects.update_or_create(
+            key="company_signee_designation", defaults={"value": "Managing Director"})
+        admin = make_user("adm7", User.Role.ADMIN)
+        q = self.authorised_by(admin)
+        self.assertEqual(trading.quotation_context(q)["signer"],
+                         {"name": admin.full_name, "designation": ""})
+        from django.template.loader import render_to_string
+        html = render_to_string("pdf/trading_quotation.html", trading.quotation_context(q))
+        self.assertNotIn("Managing Director", html)
+        self.assertNotIn(" · Sand Planet", html.split("Authorised by")[1][:400])
+        # the Managing Director himself prints as one: it is on his own record
+        admin.designation = "Managing Director"
+        admin.save(update_fields=["designation"])
+        q.refresh_from_db()
+        html = render_to_string("pdf/trading_quotation.html", trading.quotation_context(q))
+        self.assertIn("Managing Director ·", html.split("Authorised by")[1][:400])
+
+    def test_the_rental_capacity_counts_as_an_added_role_too(self):
+        from .pdf import signer_info
+        u = make_user("hr7", User.Role.HO_HR)
+        u.extra_roles = ["RENTAL", "RENTAL_MANAGER"]
+        u.save(update_fields=["extra_roles"])
+        self.assertEqual(signer_info(u, "RENTAL_MANAGER")["designation"], "Rental Manager")
+        self.assertEqual(signer_info(u, "SALES_MANAGER")["designation"], "")
+        self.assertIsNone(signer_info(None, "SALES_MANAGER"))
+
+
+@skipUnless(_pdf_engine(), "PDF engine unavailable")
+class RefileSignerTitleTests(SalesFrontBase):
+    """The copies filed before the fix carry the old title; the command
+    refiles them, and only them."""
+
+    def setUp(self):
+        super().setUp()
+        self.admin = make_user("adm8", User.Role.ADMIN)
+        # filed as the old code filed it: another man's title under his name
+        self.acc = make_user("acc8", User.Role.FINANCE)
+        self.acc.extra_roles = ["SALES", "SALES_MANAGER"]
+        self.acc.designation = "Managing Director"
+        self.acc.save()
+        d = self.new_order()
+        self.put_lines(d["id"], [self.TILE])
+        r = self.client.post(f"/api/v1/trading/orders/{d['id']}/quotations")
+        self.login(self.acc)
+        self.client.post(f"/api/v1/trading/orders/{d['id']}/quotations/"
+                         f"{r.data['quotations'][0]['id']}/authorise")
+        self.q = TradingQuotation.objects.get(id=r.data["quotations"][0]["id"])
+        self.acc.designation = ""
+        self.acc.save(update_fields=["designation"])
+
+    def run_cmd(self, *args):
+        from io import StringIO
+
+        from django.core.management import call_command
+        out = StringIO()
+        call_command("refile_signer_titles", *args, stdout=out)
+        return out.getvalue()
+
+    def filed(self):
+        from .management.commands.refile_signer_titles import _lines
+        q = TradingQuotation.objects.get(id=self.q.id)
+        with q.pdf.storage.open(q.pdf.name) as fh:
+            return _lines(fh.read())
+
+    def digest(self, out):
+        return out.split("digest ")[1].split()[0]
+
+    def test_the_dry_run_writes_nothing_and_the_commit_refiles(self):
+        from django.core.management.base import CommandError
+
+        from .models import AuditLog
+        self.assertTrue(any(x.startswith("Managing Director ·") for x in self.filed()))
+        out = self.run_cmd()
+        self.assertIn("Dry run: nothing written.", out)
+        self.assertIn("To refile: 1 ", out)
+        self.assertIn('"Sales Manager · ', out)
+        self.assertTrue(any(x.startswith("Managing Director ·") for x in self.filed()))
+        # not without the digest the dry run printed, nor without a name
+        with self.assertRaises(CommandError):
+            self.run_cmd("--commit", "--actor", "adm8", "--expect", "0000")
+        with self.assertRaises(CommandError):
+            self.run_cmd("--commit", "--expect", self.digest(out))
+        self.assertTrue(any(x.startswith("Managing Director ·") for x in self.filed()))
+        out = self.run_cmd("--commit", "--actor", "adm8", "--expect", self.digest(out))
+        self.assertIn("Refiled 1 document(s).", out)
+        lines = self.filed()
+        self.assertTrue(any(x.startswith("Sales Manager ·") for x in lines))
+        self.assertFalse(any("Managing Director" in x for x in lines))
+        row = AuditLog.objects.get(event="TQ_PDF_REFILED")
+        self.assertEqual(row.actor, self.admin)
+        self.assertEqual(row.detail["ref"], self.q.ref)
+        self.assertTrue(row.detail["was"].startswith("Managing Director ·"))
+        # the copy that was replaced is kept, and reads as it was filed
+        from .management.commands.refile_signer_titles import _lines
+        with self.q.pdf.storage.open(row.detail["superseded"]) as fh:
+            self.assertTrue(any(x.startswith("Managing Director ·") for x in _lines(fh.read())))
+        # a second run finds nothing to do
+        self.assertIn("To refile: 0 | as filed: 1 ", self.run_cmd())
+
+    def test_a_copy_that_differs_in_more_than_the_title_is_left_alone(self):
+        snap = self.q.snapshot
+        snap["lines"][0]["description"] = "Porcelain pool tile 600x600"
+        TradingQuotation.objects.filter(id=self.q.id).update(snapshot=snap)
+        out = self.run_cmd()
+        self.assertIn("To refile: 0 ", out)
+        self.assertIn("differs in more than the title: 1", out)
+        out = self.run_cmd("--commit", "--actor", "adm8", "--expect", self.digest(out))
+        self.assertIn("Refiled 0 document(s).", out)
+        self.assertTrue(any(x.startswith("Managing Director ·") for x in self.filed()))
+
+
 # ---- phase 3: the supply leg ------------------------------------------------
 
 from .models import Document, ImportOrder, Site, StockLot  # noqa: E402

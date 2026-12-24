@@ -155,7 +155,7 @@
     {% if signer %}
       <div class="ak">Authorised by</div>
       <div class="an">{{ signer.name }}</div>
-      <div class="ar">{{ signer.designation }} · {{ co.legal_name }}</div>
+      <div class="ar">{% if signer.designation %}{{ signer.designation }} · {% endif %}{{ co.legal_name }}</div>
     {% else %}
       <div class="sigline"><span class="line">For {{ co.legal_name }}</span></div>
     {% endif %}

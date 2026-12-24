@@ -603,7 +603,7 @@ def current_quotation(order):
 
 def quotation_context(q, draft=False):
     from .commercial import amount_in_words
-    from .pdf import company_info, logo_src
+    from .pdf import company_info, logo_src, signer_info
     from .pdf import _money as money
     s = q.snapshot
     cur = s.get("currency", "MVR")
@@ -628,10 +628,7 @@ def quotation_context(q, draft=False):
         "gst_pct": Decimal(t["gst_percent"]), "gst_f": money(t["gst"]),
         "total_f": money(t["total"]),
         "in_words": amount_in_words(t["total"], cur_words),
-        "signer": ({"name": signer.full_name,
-                    "designation": "Sales Manager" if signer.role == "SALES_MANAGER"
-                    else _param("company_signee_designation", "Managing Director")}
-                   if signer else None),
+        "signer": signer_info(signer, "SALES_MANAGER"),
         "customer": s["customer"], "terms": s["terms"],
     }
 
@@ -1505,7 +1502,7 @@ def _settle(inv):
 
 def invoice_context(inv, draft=False):
     from .commercial import amount_in_words
-    from .pdf import company_info, logo_src
+    from .pdf import company_info, logo_src, signer_info
     from .pdf import _money as money
     s = inv.snapshot
     signer = inv.issued_by
@@ -1533,10 +1530,7 @@ def invoice_context(inv, draft=False):
         # nothing left to pay: the words are the invoice's total
         "in_words": amount_in_words(balance if balance > ZERO else inv.total,
                                     "USD" if inv.currency == "USD" else "Rufiyaa"),
-        "signer": ({"name": signer.full_name,
-                    "designation": "Sales Manager" if signer.role == "SALES_MANAGER"
-                    else _param("company_signee_designation", "Managing Director")}
-                   if signer else None),
+        "signer": signer_info(signer, "SALES_MANAGER"),
     }
 
 

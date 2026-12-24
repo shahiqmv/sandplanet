@@ -123,6 +123,36 @@ def company_info():
     }
 
 
+# The title a role lends a man who has none of his own on record.
+SIGNER_ROLE_TITLES = {
+    "SALES_MANAGER": "Sales Manager", "RENTAL_MANAGER": "Rental Manager",
+    "DIRECTOR": "Director", "SIGNATORY": "Authorised Signatory",
+}
+
+
+def signer_info(user, capacity=None):
+    """Name and title printed under "Authorised by" — the person's own.
+
+    The title was "Sales Manager" when that was the user's main role and the
+    company signee's ("Managing Director") for anybody else. Sales and Rental
+    Manager became added access on 2026-09-26, so nobody holds either as a
+    main role: every quotation printed Managing Director under the name of
+    whoever authorised it (owner 2026-12-24). The title is now the user's own
+    designation; with none on record, the capacity he authorised in, held as
+    a main or an added role; failing that the title of his main role, and
+    otherwise none. Never the company signee's: that is one man's title.
+    """
+    if user is None:
+        return None
+    title = (user.designation or "").strip()
+    if not title and capacity and user.has_role(capacity):
+        title = SIGNER_ROLE_TITLES.get(capacity, "")
+    if not title:
+        title = SIGNER_ROLE_TITLES.get(user.role, "") \
+            if user.role in ("DIRECTOR", "SIGNATORY") else ""
+    return {"name": user.full_name or user.username, "designation": title}
+
+
 def _primary_bank():
     """The remittance ('pay to') account printed on client invoices — the
     account flagged primary, else the first active one; falls back to the

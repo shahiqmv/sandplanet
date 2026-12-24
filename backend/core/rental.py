@@ -940,7 +940,7 @@ def _settle(inv):
 
 def invoice_context(inv, draft=False):
     from .commercial import amount_in_words
-    from .pdf import company_info, logo_src
+    from .pdf import company_info, logo_src, signer_info
     s = inv.snapshot
     signer = inv.issued_by
     rows = []
@@ -961,10 +961,7 @@ def invoice_context(inv, draft=False):
         "tax": bool(inv.gst_percent),
         "gst_f": _money(inv.gst), "total_f": _money(inv.total),
         "in_words": amount_in_words(inv.total, "USD" if inv.currency == "USD" else "Rufiyaa"),
-        "signer": ({"name": signer.full_name,
-                    "designation": "Rental Manager" if signer.role == "RENTAL_MANAGER"
-                    else _param("company_signee_designation", "Managing Director")}
-                   if signer else None),
+        "signer": signer_info(signer, "RENTAL_MANAGER"),
     }
 
 
