@@ -1038,7 +1038,11 @@ class ItemViewSet(viewsets.ModelViewSet):
                            Q(category__icontains=search) |
                            Q(brand__icontains=search) |
                            Q(model_no__icontains=search))
-        if self.request.GET.get("active") != "all":
+        # Only the LIST leaves discontinued items off. Opening, changing or
+        # approving one by its id must find it: with the filter on every
+        # request, Reactivate and Approve answered "not found" for exactly
+        # the items they exist for (PR-585, 2026-12-24).
+        if self.action == "list" and self.request.GET.get("active") != "all":
             qs = qs.filter(is_active=True)
         return qs
 

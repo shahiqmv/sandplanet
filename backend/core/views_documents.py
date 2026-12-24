@@ -1538,7 +1538,7 @@ def _provisional_items(doc):
     additions HO hasn't reviewed yet. Nothing may be ordered until HO approves
     the spelling/category (owner 2026-07-14)."""
     def scan(lines):
-        return [ln.item.description for ln in lines
+        return [ln.item for ln in lines
                 if getattr(ln, "item", None) and ln.item.is_provisional
                 and getattr(ln, "fulfil_source", "") != "STORE"]
     if doc.doc_type == "IPR":
@@ -1608,13 +1608,25 @@ def _do_submit(request, doc, comment):
         # Vendor summary always reflects the quotes at submit time
         sync_pr_vendor_rows(doc)
     if doc.doc_type in ("PR", "IPR"):
-        pending = sorted(set(_provisional_items(doc)))
+        items = _provisional_items(doc)
+        pending = sorted({i.description for i in items})
         if pending:
+            detail = ("These items are pending catalogue approval — HO "
+                      "Purchasing must approve them (Items page) before "
+                      "ordering: " + ", ".join(pending[:20]))
+            # Discontinued while still pending: the Items page lists live
+            # items, so the item cannot be found to approve and the request
+            # was stuck with a message that pointed nowhere (PR-585,
+            # 2026-12-24 — Discontinue sits beside Approve).
+            hidden = sorted({i.description for i in items if not i.is_active})
+            if hidden:
+                detail += (". Discontinued while still pending, so not "
+                           "listed there until Show discontinued is ticked: "
+                           + ", ".join(hidden[:20])
+                           + " — approve them to order them")
             return Response({
-                "detail": "These items are pending catalogue approval — HO "
-                          "Purchasing must approve them (Items page) before "
-                          "ordering: " + ", ".join(pending[:20]),
-                "provisional_items": pending}, status=400)
+                "detail": detail, "provisional_items": pending,
+                "discontinued_items": hidden}, status=400)
     return _apply(request, doc, "SUBMITTED", "SUBMIT", roles=roles,
                   comment=comment)
 

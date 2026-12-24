@@ -1310,6 +1310,44 @@ class ProvisionalBlockTests(IprBase):
         self.assertEqual(r.status_code, 200, r.data)
         self.assertEqual(r.data["status"], "SUBMITTED")
 
+    def test_an_item_discontinued_while_pending_can_still_be_found(self):
+        """Discontinue sits beside Approve. An item discontinued while it was
+        still pending dropped off the Items page, and the order was stuck
+        behind a message telling HO to approve what it could no longer see
+        (2026-12-24)."""
+        from .models import Item
+        prov = Item.objects.create(code="ITM-P8", description="Site Hose",
+                                   unit="nos", is_provisional=True,
+                                   is_active=False)
+        body = self.order_body()
+        body["lines"][0] = {"item_id": prov.id, "unit": "nos", "order_qty": 5,
+                            "unit_price": "100", "cost_head_id": self.head.id,
+                            "allocations": [{"project_id": None, "qty": 5}]}
+        self.client.force_authenticate(self.ho)
+        ref = self.client.post("/api/v1/ipr", body, format="json").data["ref"]
+        r = self.client.post(f"/api/v1/documents/{ref}/actions/submit", {},
+                             format="json")
+        self.assertEqual(r.status_code, 400)
+        self.assertEqual(r.data["discontinued_items"], ["Site Hose"])
+        self.assertIn("Show discontinued", r.data["detail"])
+        # the catalogue lists live items, and everything when asked
+        def codes(q):
+            return [i["code"] for i in self.client.get(
+                f"/api/v1/items?search=Site Hose{q}").data]
+        self.assertEqual(codes(""), [])
+        self.assertEqual(codes("&active=all"), ["ITM-P8"])
+        # it can be brought back, and approved: both answered "not found"
+        r = self.client.patch(f"/api/v1/items/{prov.id}",
+                              {"is_active": True}, format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+        r = self.client.post(f"/api/v1/items/{prov.id}/approve")
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual((r.data["is_active"], r.data["is_provisional"]),
+                         (True, False))
+        r = self.client.post(f"/api/v1/documents/{ref}/actions/submit", {},
+                             format="json")
+        self.assertEqual(r.status_code, 200, r.data)
+
 
 class QsOverseasAuthTests(IprBase):
     """QS shares the Director's overseas-procurement authority: size-release

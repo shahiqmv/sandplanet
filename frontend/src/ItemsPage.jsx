@@ -237,10 +237,16 @@ export default function ItemsPage({ me }) {
 
   const canEdit = ["HO_PURCHASING", "ADMIN"].includes(me.role);
 
+  // Discontinued items are left off unless asked for: one discontinued while
+  // still provisional could not be found again to approve, and the request
+  // that named it could not be submitted (PR-585, 2026-12-24).
+  const [showAll, setShowAll] = useState(false);
+
   function load() {
-    api(`/items?search=${encodeURIComponent(search)}`).then(setItems);
+    api(`/items?search=${encodeURIComponent(search)}`
+        + (showAll ? "&active=all" : "")).then(setItems);
   }
-  useEffect(load, [search]);
+  useEffect(load, [search, showAll]);
   useEffect(() => {
     api("/item-categories").then((c) =>
       setCategories(c.filter((x) => x.is_active))).catch(() => {});
@@ -302,9 +308,16 @@ export default function ItemsPage({ me }) {
         <h2 style={{ marginTop: 0, color: "var(--sp-navy)", fontSize: 17 }}>
           Item Master
         </h2>
-        <input placeholder="Search description / code / category / brand / model…"
-               value={search} onChange={(e) => setSearch(e.target.value)}
-               style={{ ...inputStyle, width: 280 }} />
+        <span style={{ display: "flex", gap: 12, alignItems: "center" }}>
+          <label style={{ fontSize: 13, display: "flex", gap: 5,
+                          alignItems: "center", whiteSpace: "nowrap" }}>
+            <input type="checkbox" checked={showAll}
+                   onChange={(e) => setShowAll(e.target.checked)} />
+            Show discontinued</label>
+          <input placeholder="Search description / code / category / brand / model…"
+                 value={search} onChange={(e) => setSearch(e.target.value)}
+                 style={{ ...inputStyle, width: 280 }} />
+        </span>
       </div>
 
       {canEdit && (
@@ -439,6 +452,12 @@ export default function ItemsPage({ me }) {
                                  color: "#8a5a00", fontSize: 10.5,
                                  padding: "1px 6px", borderRadius: 5 }}>
                     provisional</span>
+                )}
+                {!item.is_active && (
+                  <span style={{ marginLeft: 6, background: "#eceff3",
+                                 color: "#5b6573", fontSize: 10.5,
+                                 padding: "1px 6px", borderRadius: 5 }}>
+                    discontinued</span>
                 )}
                 {item.spec_ref && (
                   <div style={{ fontSize: 11, color: "var(--muted)" }}>
